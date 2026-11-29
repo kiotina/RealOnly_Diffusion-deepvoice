@@ -8,7 +8,7 @@
 
 ## 결과
 
-시연 모델 (`rdm_xlsr_l22_en_libri`), 임계값 = dev real 점수의 90백분위
+시연 모델 (`rdm_xlsr_l22_en_libri`, 학습 seed 42 하나), 임계값 = dev real 점수의 90백분위
 
 | 평가 데이터 | 조건 | EER | AUROC | 오탐률 | 탐지율 |
 |---|---|---|---|---|---|
@@ -52,7 +52,7 @@
 |---|---|---|
 | 전처리 | `preprocess.py` | 음성 읽기, 무음 자르기·크기 맞춤, 학습 real 증강(방 환경 또는 배속), XLS-R 22층 → 시간 평균 벡터 저장 |
 | 학습 | `train.py` | train real 벡터 표준화, DDPM(T=1000, 선형 β, ε 예측, MSE)으로 MLP 학습. dev real 손실이 가장 낮은 모델을 `best.pt`로 저장 |
-| 평가 | `evaluate.py` | t별 오차 → dev real로 보정·임계값 → 2019 eval(깨끗함·방 환경), ASVspoof 5 지표 + 시험지 판정 |
+| 평가 | `evaluate.py` | t별 오차 → dev real로 보정·임계값 → 2019 eval(깨끗함·방 환경), ASVspoof 5 지표 + test_samples 판정 |
 
 - **XLS-R** (`facebook/wav2vec2-xls-r-300m`): 128개 언어 약 43.6만 시간으로 자기지도 학습된 공개 음성 모델. 학습하지 않고 특징 추출에만 사용. 내 컴퓨터 GPU에서 돌아감 (처음 한 번 가중치만 내려받음)
 - **MLP 디퓨전**: 입력 Linear → 잔차 블록 3개(LayerNorm → Linear → +t → SiLU → Dropout → Linear, skip) → LayerNorm·SiLU·Linear. 폭은 처음부터 끝까지 1024, 가중치 약 880만 개
@@ -66,11 +66,12 @@ PBL2_prototype/
 │   ├─ config.py        경로와 모든 설정값 (실험할 때는 이 파일만 수정)
 │   ├─ preprocess.py    음성 → 파일 벡터 (무음 자르기, 증강, XLS-R)
 │   ├─ train.py         MLP 디퓨전 학습
-│   ├─ evaluate.py      점수, 임계값, EER·AUROC, 공격별 결과, 시험지 판정
+│   ├─ evaluate.py      점수, 임계값, EER·AUROC, 공격별 결과, test_samples 판정
 │   ├─ explain.py       음성 하나를 분석해 판정과 근거(2초 구간별 점수, t별 점수)를 만듦
 │   └─ server.py        웹 서버 (음성을 받아 explain.py로 분석)
 ├─ web/
 │   └─ index.html       웹 화면
+├─ test_samples/        직접 판정해 볼 음성 파일을 넣는 폴더 (Git 제외, 폴더가 없으면 이 단계만 건너뜀)
 ├─ outputs/             실행 결과 (Git 제외)
 ├─ requirements.txt
 └─ README.md
@@ -113,7 +114,7 @@ train·dev의 fake는 사용하지 않음. ASVspoof 5의 real도 오디오북(Li
 ```powershell
 python src/preprocess.py   # 음성 → 파일 벡터 (처음 한 번, 약 1시간)
 python src/train.py        # 학습 (약 5분)
-python src/evaluate.py     # 평가 + 시험지 (약 30초)
+python src/evaluate.py     # 평가 + test_samples (약 30초)
 ```
 
 웹에서 직접 음성을 분석하려면 (학습한 모델 필요)
@@ -122,6 +123,16 @@ python src/evaluate.py     # 평가 + 시험지 (약 30초)
 python src/explain.py      # 처음 한 번 (2초 구간 점수의 기준값 만들기, 모델이 바뀔 때마다)
 python src/server.py       # 브라우저에서 http://127.0.0.1:8000
 ```
+
+웹 입력 조건 (`config.py`의 웹 설정)
+
+| 조건 | 처리 |
+|---|---|
+| 앞뒤 무음을 뺀 말소리가 1초 미만 (`MIN_AUDIO_SEC`) | 분석하지 않음 |
+| 말소리가 2초 미만 | 분석은 하되 경고 (짧으면 진짜 음성도 점수가 높게 나오기 쉬움) |
+| 30초 초과 (`MAX_AUDIO_SEC`) | 앞 30초만 분석 |
+| 파일 크기 20MB 초과 (`MAX_UPLOAD_MB`) | 업로드 거부 |
+| 소리가 거의 없는 파일 (최대 진폭 < `MIN_PEAK` 0.001) | 분석하지 않음 |
 
 ### 모델 고르기 (`src/config.py`)
 
@@ -142,7 +153,7 @@ python src/server.py       # 브라우저에서 http://127.0.0.1:8000
 | `evaluation_2019_eval/metrics_<데이터>_<clean\|room>.json` | EER, AUROC, 오탐률·탐지율, 공격별 결과 |
 | `evaluation_2019_eval/predictions_<데이터>_<clean\|room>.csv` | 파일별 점수와 판정 |
 | `evaluation_2019_eval/score_hist_<데이터>_<clean\|room>.png` | real·fake 점수 분포와 임계값 |
-| `evaluation_2019_eval/test_samples.csv` | 시험지(`test_samples/`) 파일별 점수와 판정 |
+| `evaluation_2019_eval/test_samples.csv` | `test_samples/` 파일별 점수와 판정 |
 
 ## 실험 과정 요약
 

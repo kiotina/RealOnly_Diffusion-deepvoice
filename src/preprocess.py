@@ -11,7 +11,7 @@
 #   npz 안: vectors (파일 수, 1024), file_id, label, attack_id, speaker_id
 #
 # 증강·방 환경은 파일 ID로 난수를 정한다. → 언제 돌려도 같은 파일에 같은 증강이 입혀진다.
-# load_audio, file_vector는 evaluate.py(시험지)와 웹(explain.py)에서도 그대로 쓴다. → 학습과 판정이 똑같은 벡터를 본다.
+# load_audio, file_vector는 evaluate.py(test_samples)와 웹(explain.py)에서도 그대로 쓴다. → 학습과 판정이 똑같은 벡터를 본다.
 # ===============================
 
 import os  # 파일 경로를 다룬다.
@@ -151,11 +151,11 @@ def normalize_peak(wave):  # 가장 큰 진폭이 1.0이 되도록 전체에 같
     return wave / float(np.abs(wave).max())  # load_audio에서 무음 파일을 먼저 걸러 내므로 0으로 나눌 일은 없다.
 
 
-def load_audio(path):  # 음성 파일 하나를 읽는다. 학습·검증·평가·시험지·웹 모두 이 함수를 거친다.
+def load_audio(path):  # 음성 파일 하나를 읽는다. 학습·검증·평가·test_samples·웹 모두 이 함수를 거친다.
 
     if path.lower().endswith((".flac", ".wav")):  # ASVspoof(flac) 등 압축 없는 형식
         wave, _ = librosa.load(path, sr=SAMPLE_RATE, mono=True)  # 16kHz 모노로 읽는다. (이미 16kHz면 그대로)
-    else:  # m4a, mp3 등 압축 형식 (시험지 폴더)
+    else:  # m4a, mp3 등 압축 형식 (test_samples 폴더)
         wave = read_with_ffmpeg(path)
 
     peak = float(np.abs(wave).max()) if len(wave) > 0 else 0.0  # 원래 최대 진폭 (빈 파일이면 0)

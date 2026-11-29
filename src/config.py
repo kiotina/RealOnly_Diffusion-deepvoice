@@ -7,7 +7,7 @@
 # 전체 흐름
 #   preprocess.py : 음성 → 앞뒤 무음 자름·크기 맞춤 → (증강) → XLS-R 22층 → 프레임 평균 = 파일 벡터(1024) 저장
 #   train.py      : train real 벡터만으로 MLP 디퓨전(RDM) 학습
-#   evaluate.py   : 노이즈 예측 오차 → dev real 기준 점수·임계값 → eval 지표 + 시험지 판정
+#   evaluate.py   : 노이즈 예측 오차 → dev real 기준 점수·임계값 → eval 지표 + test_samples 판정
 # ===============================
 
 import os  # 폴더 경로를 합칠 때 사용한다.
@@ -76,7 +76,7 @@ EXTRA_EVAL = ["5_eval"]  # EVAL_DATA 말고 더 평가할 데이터. 내려받�
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # src 폴더의 한 칸 위 = 프로젝트 폴더
 OUTPUT_DIR = os.path.join(PROJECT_ROOT, "outputs")  # 어디서 실행하든 항상 프로젝트 폴더의 outputs에 저장한다.
 
-# 시험지 폴더: 라벨 파일 없이 모아 둔 음성 (최신 TTS, 내 목소리, 전화 코덱 예시 등). evaluate.py가 끝에 파일마다 점수와 판정을 낸다.
+# test_samples 폴더: 라벨 파일 없이 모아 둔 음성 (최신 TTS, 내 목소리, 전화 코덱 예시 등). evaluate.py가 끝에 파일마다 점수와 판정을 낸다.
 # 정답은 파일 이름으로만 적어 둔다(예: real_..., voice_preview_...는 상용 TTS). 모델·임계값은 이 폴더를 전혀 보지 않는다.
 TEST_SAMPLES_DIR = os.path.join(PROJECT_ROOT, "test_samples")
 

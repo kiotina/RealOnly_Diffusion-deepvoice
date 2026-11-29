@@ -1,6 +1,6 @@
 # ===============================
 # evaluate.py
-# 학습한 디퓨전(RDM)으로 파일마다 점수를 내고, dev real로 임계값을 정해 eval을 평가한다. 끝에 시험지(test_samples/)도 판정한다.
+# 학습한 디퓨전(RDM)으로 파일마다 점수를 내고, dev real로 임계값을 정해 eval을 평가한다. 끝에 test_samples/도 판정한다.
 #
 # 점수 내는 법 (파일 하나)
 #   파일 벡터(표준화) x0 → t = 50, 100, 200마다 고정 노이즈 16개를 섞어 x_t → RDM이 노이즈 예측
@@ -12,7 +12,7 @@
 #   calibration.json : dev real로 정한 t별 평균·표준편차와 임계값 (웹 서버도 이 값을 쓴다)
 #   metrics_<데이터>_<clean|room>.json, predictions_..., score_hist_... (EVAL_DATA clean·room, EXTRA_EVAL clean)
 #                    : 깨끗한 eval, 방 환경을 입힌 eval, ASVspoof 5 각각의 지표·파일별 판정·점수 분포
-#   test_samples.csv : 시험지 파일마다 점수와 판정
+#   test_samples.csv : test_samples 파일마다 점수와 판정
 # ===============================
 
 import csv  # 결과 표를 쓴다.
@@ -125,12 +125,16 @@ def compute_metrics(labels, attacks, scores, threshold):  # labels: "bonafide"/"
 
 
 # ===============================
-# 4. 시험지 (라벨 파일 없는 음성 폴더)
+# 4. test_samples (라벨 파일 없는 음성 폴더)
 # ===============================
 
 def score_test_samples(model, mean, std, noises, calibration, out_path):  # 폴더 안 파일마다 점수와 판정
 
-    extractor, xlsr = load_xlsr()  # 시험지는 벡터가 저장되어 있지 않아서 여기서 XLS-R로 뽑는다.
+    if not os.path.isdir(TEST_SAMPLES_DIR):  # test_samples 폴더는 GitHub에 올리지 않아서, 저장소를 막 받은 컴퓨터에는 없다.
+        print(f"[오류] test_samples 폴더가 없어 건너뜁니다: {TEST_SAMPLES_DIR}")  # eval 결과는 이미 저장됐으니 여기서 멈출 필요가 없다.
+        return
+
+    extractor, xlsr = load_xlsr()  # test_samples는 벡터가 저장되어 있지 않아서 여기서 XLS-R로 뽑는다.
     rows = []
     for name in sorted(os.listdir(TEST_SAMPLES_DIR)):  # 파일 이름순
         try:
@@ -148,7 +152,7 @@ def score_test_samples(model, mean, std, noises, calibration, out_path):  # 폴�
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"\n시험지 {len(rows)}개 (임계값 {calibration['threshold']:.3f})")
+    print(f"\ntest_samples {len(rows)}개 (임계값 {calibration['threshold']:.3f})")
     for row in rows:
         print(f"  {row['file'][:50]:50s} {row['seconds']:5.1f}초 | 점수 {row['score']:7.3f} → {row['pred']}")
 
@@ -219,8 +223,8 @@ if __name__ == "__main__":
         print(f"\n{eval_name} {variant} ({len(scores)}개) | EER {metrics['eer'] * 100:.2f}% | AUROC {metrics['auroc']:.4f} | "
               f"오탐률 {metrics['false_alarm_rate'] * 100:.1f}% | 탐지율 {metrics['detection_rate'] * 100:.1f}%")
         print("  공격별 AUROC: " + " ".join(f"{a[1:]}:{m['auroc']:.2f}" for a, m in metrics["per_attack"].items()))
-    print(f"\n(시험지 전까지 {time.time() - start:.0f}초)")
+    print(f"\n(test_samples 전까지 {time.time() - start:.0f}초)")
 
-    # ----- 시험지 -----
+    # ----- test_samples -----
     score_test_samples(model, mean, std, noises, calibration, os.path.join(EVAL_DIR, "test_samples.csv"))
     print(f"\n끝: 전체 {time.time() - start:.0f}초")
