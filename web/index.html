@@ -1021,7 +1021,7 @@ async function buildReport() {
     <dt>보고서 작성</dt><dd>${esc(nowText())}</dd>
     <dt>파일 지문</dt><dd style="grid-column: span 3">${esc(fingerprint)}</dd>
     <dt>분석 길이</dt><dd>${fmt(r.duration, 2)}초${r.original_duration > r.duration + 0.01 ? ` (원래 ${fmt(r.original_duration, 1)}초, 앞뒤 무음 제외)` : ""}</dd>
-    <dt>모델</dt><dd>${esc(m.run_name)} · ${esc(m.checkpoint_epoch)}</dd>
+    <dt>모델</dt><dd>${esc(m.run_name)} · ${esc(m.checkpoint_step)}</dd>
   </dl>
 
   <section>
@@ -1157,7 +1157,7 @@ function makeDemo() {
     const t = i * fs;
     return r2(gauss() * 0.5 + 0.6 + [3.6, 3.2, 2.6][j] * bump(t, 1.6, 4.2));
   }));
-  const starts = [];  // explain.py window_starts와 같은 규칙: 2초 창, 1초 간격, 끝에 맞춘 창 하나 더
+  const starts = [];  // explain.py window_starts와 같은 규칙: 2초 구간, 1초 간격, 끝에 맞춘 구간 하나 더
   for (let s = 0; s + 100 <= N; s += 50) starts.push(s);
   if (starts[starts.length - 1] + 100 < N) starts.push(N - 100);
   const segments = starts.map((s) => {
@@ -1207,7 +1207,7 @@ function makeDemo() {
     display: { frame_sec: fs, mel_hz: melHz, mel_db: mel },
     reference: { num_dev_files: 5168, num_fake_files: 3000, eval_data: "2019_eval", hist: { edges, real: histOf(realS), fake: histOf(fakeS) }, scatter: { real, fake, ellipse } },
     model: { run_name: "rdm_xlsr_l22_en_libri", feature_type: "xlsr", feature: "XLS-R 300M 22층 특징의 파일 평균 벡터(1024차원)", network: "MLP 디퓨전(DDPM, 잔차 블록 3개)",
-      checkpoint_epoch: "step 37000", train_data: "2019_train + libri_train (방 환경·배속 증강)", dev_data: "2019_dev + libri_dev", eval_data: "2019_eval",
+      checkpoint_step: "step 37000", train_data: "2019_train + libri_train (방 환경·배속 증강)", dev_data: "2019_dev + libri_dev", eval_data: "2019_eval",
       score_timesteps: [50, 100, 200], dist_timesteps: [50, 200], threshold_percentile: 90, num_dev_files: 5168 },
     quality: { duration: dur, peak: 0.71, clip_ratio: 0, silence_ratio: 0.21, sample_rate: 44100, channels: 1, format: "mp3" },
     notes: [{ level: "info", text: "손실 압축 형식(mp3)입니다. 학습 데이터는 대부분 무손실(FLAC·WAV)이었습니다." },

@@ -4,8 +4,8 @@
 #
 # 점수 내는 법 (파일 하나)
 #   파일 벡터(표준화) x0 → t = 50, 100, 200마다 고정 노이즈 16개를 섞어 x_t → RDM이 노이즈 예측
-#   → t마다 (예측 − 정답)²의 평균 = 오차 3개 → dev real 기준 z-점수 3개 → 평균 = 파일 점수 (클수록 real답지 않다)
-# 판정: 파일 점수 > dev real 파일 점수의 90백분위(THRESHOLD_PERCENTILE) → spoof
+#   → t마다 (예측 − 정답)²의 평균 = 오차 3개 → dev real 기준 t별 z 3개 → 평균 = 이상 점수 (클수록 real답지 않다)
+# 판정: 이상 점수 > dev real 이상 점수의 90백분위(THRESHOLD_PERCENTILE) → spoof
 #
 # 읽는 파일: outputs/rdm_features_xlsr_l22/ 의 dev·eval 벡터 (preprocess.py), checkpoints/best.pt (train.py)
 # 만드는 파일 (outputs/<RUN_NAME>/evaluation_<EVAL_DATA> 폴더)
@@ -80,7 +80,7 @@ def calibrate(dev_errors):  # dev real 오차의 t별 평균·표준편차 (t마
     return {"mean": dev_errors.mean(axis=0).tolist(), "std": dev_errors.std(axis=0).tolist()}
 
 
-def file_scores(errors, calibration):  # (N, t 수) → (N,): t별 z-점수의 평균. 0 = 보통 dev real, 클수록 real답지 않다.
+def file_scores(errors, calibration):  # (N, t 수) → (N,): t별 z의 평균 = 이상 점수. 0 = 보통 dev real, 클수록 real답지 않다.
 
     z = (errors - np.array(calibration["mean"])) / np.array(calibration["std"])
 
@@ -100,7 +100,7 @@ def compute_eer(labels, scores):  # EER: 오탐률(real→fake)과 미탐률(fak
     return float((fpr[idx] + fnr[idx]) / 2)
 
 
-def compute_metrics(labels, attacks, scores, threshold):  # labels: "bonafide"/"spoof", attacks: 공격 ID, scores: 파일 점수
+def compute_metrics(labels, attacks, scores, threshold):  # labels: "bonafide"/"spoof", attacks: 공격 ID, scores: 이상 점수
 
     y = (labels == "spoof").astype(int)  # fake=1, real=0
 

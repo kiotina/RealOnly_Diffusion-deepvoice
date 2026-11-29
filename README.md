@@ -8,7 +8,7 @@
 
 ## 결과
 
-시연 모델 (`rdm_xlsr_l22_en_libri`, 학습 seed 42 하나), 임계값 = dev real 점수의 90백분위
+시연 모델 (`rdm_xlsr_l22_en_libri`, 학습 seed 42 하나), 임계값 = dev real 이상 점수의 90백분위
 
 | 평가 데이터 | 조건 | EER | AUROC | 오탐률 | 탐지율 |
 |---|---|---|---|---|---|
@@ -44,8 +44,8 @@
  → 시간 평균 → 파일 벡터 1024개 → train real 기준 표준화 = x₀
  → 디퓨전 (MLP, real만으로 학습): x₀에 노이즈 ε를 섞고 섞인 노이즈를 맞힘
  → t = 50, 100, 200 × 고정 노이즈 16개의 예측 오차
- → dev real 기준 z 점수의 평균 = 파일 점수
- → dev real 점수의 90백분위보다 크면 fake
+ → dev real 기준 t별 z의 평균 = 이상 점수
+ → dev real 이상 점수의 90백분위보다 크면 fake
 ```
 
 | 단계 | 파일 | 하는 일 |
@@ -53,6 +53,22 @@
 | 전처리 | `preprocess.py` | 음성 읽기, 무음 자르기·크기 맞춤, 학습 real 증강(방 환경 또는 배속), XLS-R 22층 → 시간 평균 벡터 저장 |
 | 학습 | `train.py` | train real 벡터 표준화, DDPM(T=1000, 선형 β, ε 예측, MSE)으로 MLP 학습. dev real 손실이 가장 낮은 모델을 `best.pt`로 저장 |
 | 평가 | `evaluate.py` | t별 오차 → dev real로 보정·임계값 → 2019 eval(깨끗함·방 환경), ASVspoof 5 지표 + test_samples 판정 |
+
+### 점수 이름
+
+판정에 쓰는 값은 **이상 점수** 하나다. (웹)이 붙은 값은 웹 화면의 설명용이고, 판정과 평가에는 쓰지 않는다.
+
+| 이름 | 계산 | 쓰는 곳 |
+|---|---|---|
+| t별 오차 | t = 50, 100, 200마다 (예측 노이즈 − 실제 노이즈)²의 평균, 고정 노이즈 16개로 다시 평균 | 아래 값들의 재료 |
+| t별 z | t별 오차를 dev real 파일의 평균·표준편차로 표준화 | 이상 점수의 재료, 웹의 t별 근거 |
+| **이상 점수** | t별 z 3개의 평균 | **판정** (dev real 이상 점수의 90백분위 = 임계값) |
+| 구간 이상 점수 (웹) | 2초 구간(1초 간격)의 벡터로 같은 계산, dev real 구간 기준으로 표준화 | 어느 구간이 낯선지 |
+| 프레임 이상 점수 (웹) | 프레임마다 그 프레임을 덮는 구간들의 z 평균 | 웹 시간축 그래프의 색 |
+| 분포 거리 (웹) | (t=50 z, t=200 z) 점의 dev real 기준 마할라노비스 거리 | 참고 |
+| 백분위 (웹) | dev real 파일 중 이상 점수가 이 파일보다 낮은 비율 | "진짜 음성 대비" 설명 |
+
+웹 화면에서는 이상 점수를 "평균 이상도", 구간 이상 점수를 "구간 점수"로 표시한다.
 
 - **XLS-R** (`facebook/wav2vec2-xls-r-300m`): 128개 언어 약 43.6만 시간으로 자기지도 학습된 공개 음성 모델. 학습하지 않고 특징 추출에만 사용. 내 컴퓨터 GPU에서 돌아감 (처음 한 번 가중치만 내려받음)
 - **MLP 디퓨전**: 입력 Linear → 잔차 블록 3개(LayerNorm → Linear → +t → SiLU → Dropout → Linear, skip) → LayerNorm·SiLU·Linear. 폭은 처음부터 끝까지 1024, 가중치 약 880만 개
@@ -67,7 +83,7 @@ PBL2_prototype/
 │   ├─ preprocess.py    음성 → 파일 벡터 (무음 자르기, 증강, XLS-R)
 │   ├─ train.py         MLP 디퓨전 학습
 │   ├─ evaluate.py      점수, 임계값, EER·AUROC, 공격별 결과, test_samples 판정
-│   ├─ explain.py       음성 하나를 분석해 판정과 근거(2초 구간별 점수, t별 점수)를 만듦
+│   ├─ explain.py       음성 하나를 분석해 판정과 근거(구간 이상 점수, t별 z 등)를 만듦
 │   └─ server.py        웹 서버 (음성을 받아 explain.py로 분석)
 ├─ web/
 │   └─ index.html       웹 화면
@@ -120,7 +136,7 @@ python src/evaluate.py     # 평가 + test_samples (약 30초)
 웹에서 직접 음성을 분석하려면 (학습한 모델 필요)
 
 ```powershell
-python src/explain.py      # 처음 한 번 (2초 구간 점수의 기준값 만들기, 모델이 바뀔 때마다)
+python src/explain.py      # 처음 한 번 (구간 이상 점수(웹)의 기준값 만들기, 모델이 바뀔 때마다)
 python src/server.py       # 브라우저에서 http://127.0.0.1:8000
 ```
 
@@ -148,12 +164,12 @@ python src/server.py       # 브라우저에서 http://127.0.0.1:8000
 | 파일 | 내용 |
 |---|---|
 | `checkpoints/best.pt` | 학습한 모델 + 표준화 통계 |
-| `checkpoints/history.csv`, `loss_curve.png` | 500걸음마다 train/dev 손실 |
+| `checkpoints/history.csv`, `loss_curve.png` | 500 step마다 train/dev 손실 |
 | `evaluation_2019_eval/calibration.json` | dev real 기준 t별 평균·표준편차와 임계값 |
 | `evaluation_2019_eval/metrics_<데이터>_<clean\|room>.json` | EER, AUROC, 오탐률·탐지율, 공격별 결과 |
-| `evaluation_2019_eval/predictions_<데이터>_<clean\|room>.csv` | 파일별 점수와 판정 |
-| `evaluation_2019_eval/score_hist_<데이터>_<clean\|room>.png` | real·fake 점수 분포와 임계값 |
-| `evaluation_2019_eval/test_samples.csv` | `test_samples/` 파일별 점수와 판정 |
+| `evaluation_2019_eval/predictions_<데이터>_<clean\|room>.csv` | 파일별 이상 점수와 판정 |
+| `evaluation_2019_eval/score_hist_<데이터>_<clean\|room>.png` | real·fake 이상 점수 분포와 임계값 |
+| `evaluation_2019_eval/test_samples.csv` | `test_samples/` 파일별 이상 점수와 판정 |
 
 ## 실험 과정 요약
 
@@ -172,7 +188,7 @@ python src/server.py       # 브라우저에서 http://127.0.0.1:8000
 
 - **잡지 못하는 공격**: 2019 A10(AUROC 0.58), ASVspoof 5 A28(0.39, fake 점수가 오히려 낮음)·A29·A17. 이 특징 공간에서 순서로도 잘 갈리지 않음
 - **방 환경**: EER은 23.92%로 버티지만, 같은 임계값에서 탐지율이 7.9%로 떨어짐. 방 울림이 합성 흔적을 덮음
-- **real 출처마다 점수 위치가 다름**: dev 점수 중앙값이 2019 −0.45, LibriSpeech +0.14. 임계값 하나로 모든 출처를 맞추기 어려움 (LibriSpeech dev 오탐 15.4%)
+- **real 출처마다 점수 위치가 다름**: dev 이상 점수 중앙값이 2019 −0.45, LibriSpeech +0.14. 임계값 하나로 모든 출처를 맞추기 어려움 (LibriSpeech dev 오탐 15.4%)
 - **짧은 음성**: 앞뒤 무음을 뺀 말소리가 1.5초 미만이면 real 오탐이 약 17%. 웹은 2초 미만이면 경고를 띄움
 - **디퓨전의 이점**: 같은 벡터에서 마할라노비스·GMM과 비슷한 수준. 방 환경처럼 real 분포가 복잡해질 때 차이가 남
 - **eval을 보고 정한 것** (결과를 보기 전에 정하지 못함): XLS-R 층 후보(19~24층) 비교, 임계값 95 → 90백분위 변경

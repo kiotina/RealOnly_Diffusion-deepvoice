@@ -250,7 +250,7 @@ def frame_features(wave, extractor, model):  # load_audio를 거친 waveform →
     return out.hidden_states[XLSR_LAYER][0]  # (프레임 수, 1024): 22층 출력. 20ms마다 벡터 하나
 
 
-def pool(frames):  # 프레임 특징 (프레임 수, 1024) torch → 벡터 하나 (1024,) numpy. 파일 전체에도, 웹 설명용 창에도 같은 방법을 쓴다.
+def pool(frames):  # 프레임 특징 (프레임 수, 1024) torch → 벡터 하나 (1024,) numpy. 파일 전체에도, 웹 설명용 구간에도 같은 방법을 쓴다.
 
     return frames.mean(dim=0).float().cpu().numpy()  # 차원마다 프레임 평균 = "이 구간 전체의 성질". 시간 축이 사라진다.
 

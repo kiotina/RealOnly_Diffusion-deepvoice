@@ -30,7 +30,7 @@ import threading  # GPU를 한 번에 한 요청만 쓰도록 잠근다.
 from contextlib import asynccontextmanager  # 서버를 켤 때 모델을 한 번만 불러온다.
 from datetime import datetime
 
-import imageio_ffmpeg  # venv 안의 ffmpeg (preprocess.py 코덱 증강과 같은 것)
+import imageio_ffmpeg  # venv 안의 ffmpeg (preprocess.py가 m4a·mp3를 읽을 때 쓰는 것과 같은 것)
 import librosa  # 모노 변환·리샘플링 (librosa.load와 같은 방식)
 import numpy as np
 import uvicorn  # 웹 서버 실행
@@ -132,10 +132,9 @@ def decode_audio(data, ext):  # 음성 바이트 → 16kHz 모노 waveform, 원�
     return np.array(wave, dtype=np.float32), info, temp_used
 
 
-def analyze_bytes(data, ext, source):  # 별도 스레드에서 실행된다.
+def analyze_bytes(data, ext):  # 별도 스레드에서 실행된다.
 
     wave, source_info, temp_used = decode_audio(data, ext)
-    source_info["source"] = source
 
     with gpu_lock:
         result = explainer.analyze_wave(wave, source_info)
@@ -163,10 +162,10 @@ def analyze_bytes(data, ext, source):  # 별도 스레드에서 실행된다.
 async def lifespan(app):
 
     global explainer
-    from explain import Explainer  # 모델·WavLM·torch를 여기서 불러온다.
+    from explain import Explainer  # 모델·XLS-R·torch를 여기서 불러온다.
     explainer = Explainer()  # 기준값이 없거나 맞지 않으면 여기서 멈춘다.
     card = explainer.model_card()
-    print(f"모델: {card['run_name']} · {card['feature']} · {card['network']} · {card['checkpoint_epoch']} · 장치 {DEVICE}")
+    print(f"모델: {card['run_name']} · {card['feature']} · {card['network']} · {card['checkpoint_step']} · 장치 {DEVICE}")
     print("개인정보: 음성·결과 저장 안 함, 파일 이름 받지 않음, 접속 기록 없음")
     if SERVER_HOST not in ("127.0.0.1", "localhost"):
         print("주의: 외부에서 접속할 수 있게 열었습니다. HTTPS 없이 쓰면 음성이 암호화되지 않은 채 네트워크로 오갑니다.")
@@ -198,7 +197,7 @@ def api_info():
 
 
 @app.post("/api/analyze")
-async def api_analyze(request: Request, consent: str = "", source: str = "file", ext: str = ""):
+async def api_analyze(request: Request, consent: str = "", ext: str = ""):
 
     if consent != "yes":  # 동의가 없으면 음성을 읽지도 않는다.
         raise HTTPException(status_code=403, detail="개인정보 처리에 동의해야 분석할 수 있습니다.")
@@ -206,7 +205,6 @@ async def api_analyze(request: Request, consent: str = "", source: str = "file",
     ext = re.sub(r"[^a-z0-9]", "", ext.lower())[:5]
     if ext and ext not in ALLOWED_EXTS:
         raise HTTPException(status_code=415, detail=f"지원하지 않는 형식입니다: {ext}")
-    source = "file"  # 녹음 기능을 뺐으므로 항상 파일 업로드
 
     limit = MAX_UPLOAD_MB * 1024 * 1024
     declared = request.headers.get("content-length", "")
@@ -222,7 +220,7 @@ async def api_analyze(request: Request, consent: str = "", source: str = "file",
         if len(body) == 0:
             raise HTTPException(status_code=400, detail="빈 파일입니다.")
 
-        result = await run_in_threadpool(analyze_bytes, bytes(body), ext, source)
+        result = await run_in_threadpool(analyze_bytes, bytes(body), ext)
         return JSONResponse(result)
 
     except HTTPException:

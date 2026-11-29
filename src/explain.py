@@ -4,14 +4,17 @@
 #
 # 판정: evaluate.py와 똑같은 계산이다.
 #   음성 → 앞뒤 무음 자름 → 최대 진폭 1.0 → XLS-R 22층 프레임 → 파일 평균 벡터 → 표준화
-#   → t = 50, 100, 200마다 고정 노이즈 16개를 섞고 RDM이 맞힌 오차 → dev real 기준 z → 평균 = 평균 이상도 → 임계값과 비교
+#   → t = 50, 100, 200마다 고정 노이즈 16개를 섞고 RDM이 맞힌 오차 → dev real 기준 t별 z → 평균 = 이상 점수 (웹 화면 이름: 평균 이상도) → 임계값과 비교
 #
 # 근거 (모두 판정에 쓴 값과 같은 계산에서 나온다. 별도의 설명 모델은 없다)
-#   ① 평균 이상도 분포: dev real 점수 분포(임계값 기준) + eval fake 점수 분포(화면 비교용) 위에 이 파일의 위치
-#   ② 분포 거리(참고): t = 50, 200 두 오차(z)를 점 하나로 보고, dev real 무리에서 얼마나 떨어졌는지(마할라노비스)
+#   ① 이상 점수 분포: dev real 이상 점수 분포(임계값 기준) + eval fake 점수 분포(화면 비교용) 위에 이 파일의 위치
+#   ② 분포 거리 (웹): t = 50, 200 두 오차(z)를 점 하나로 보고, dev real 무리에서 얼마나 떨어졌는지(마할라노비스)
 #                      산점도에 dev real 점, eval fake 점, real 90% 타원, 이 파일을 함께 그린다. 판정에는 쓰지 않는다.
-#   ③ 구간별 이상도: 2초 창(1초 간격)마다 그 창의 프레임만 평균 낸 벡터로 같은 점수를 낸다. "어느 구간이 낯선가"
-#                    창은 파일보다 짧아서 점수가 더 흔들리므로, 기준(평균·표준편차·임계값)을 dev real 창으로 따로 정한다.
+#   ③ 구간 이상 점수 (웹): 2초 구간(1초 간격)마다 그 구간의 프레임만 평균 낸 벡터로 같은 점수를 낸다. "어느 구간이 낯선가"
+#                    구간은 파일보다 짧아서 점수가 더 흔들리므로, 기준을 dev real 구간으로 따로 정한다.
+#                    구간 평균·표준편차 = dev real 구간 오차로, 구간 임계값 = dev real 파일마다 가장 높은 구간 이상 점수의 90백분위
+#   ④ 프레임 이상 점수 (웹): 프레임마다 그 프레임을 덮는 구간들의 z 평균. 시간축 그래프의 색
+#   ⑤ 백분위 (웹): dev real 파일 중 이상 점수가 이 파일보다 낮은 비율
 #
 # fake는 학습·임계값 어디에도 쓰지 않는다. 기준값을 만들 때 eval fake 점수를 계산하지만 화면에 비교용으로 그리는 데만 쓴다.
 #
@@ -21,7 +24,7 @@
 #
 # 읽는 파일: outputs/<RUN_NAME>/checkpoints/best.pt, evaluation_<EVAL_DATA>/calibration.json (evaluate.py),
 #           outputs/rdm_features_xlsr_l22/ 의 DEV_DATA·EVAL_DATA 벡터 (preprocess.py)
-# 만드는 파일: outputs/<RUN_NAME>/explain/reference.json (창 기준값, 점수 분포, 분포 거리 기준, 산점도 점)
+# 만드는 파일: outputs/<RUN_NAME>/explain/reference.json (구간 기준값, 점수 분포, 분포 거리 기준, 산점도 점)
 # ===============================
 
 import json  # 기준값 읽고 쓰기
@@ -44,7 +47,7 @@ REFERENCE_VERSION = 2  # 기준값 파일 형식. 형식이 바뀌면 웹 서버
 WINDOW_FRAMES = int(round(EXPLAIN_WINDOW_SEC / XLSR_FRAME_SEC))  # 2초 = 100프레임
 HOP_FRAMES = int(round(EXPLAIN_HOP_SEC / XLSR_FRAME_SEC))  # 1초 = 50프레임
 DIST_IDX = [SCORE_TIMESTEPS.index(t) for t in DIST_TIMESTEPS]  # 분포 거리에 쓸 t의 위치 (예: [0, 2])
-HIST_BINS = 50  # 평균 이상도 분포 그림의 막대 수
+HIST_BINS = 50  # 이상 점수 분포 그림의 막대 수
 LOSSY_CODECS = {"mp3", "aac", "opus", "vorbis", "amr_nb", "amr_wb", "wmav2"}  # 손실 압축 코덱 (입력 점검 안내용)
 
 
@@ -74,21 +77,21 @@ def ellipse_points(center, cov, radius, num=120):  # 마할라노비스 거리�
 
 
 # ===============================
-# 2. 설명용 창
+# 2. 설명용 구간
 # ===============================
 
-def window_starts(num_frames):  # 2초 창의 시작 프레임 목록. 2초보다 짧으면 창 하나(파일 전체)
+def window_starts(num_frames):  # 2초 구간의 시작 프레임 목록. 2초보다 짧으면 구간 하나(파일 전체)
 
     if num_frames <= WINDOW_FRAMES:
         return [0]
     starts = list(range(0, num_frames - WINDOW_FRAMES + 1, HOP_FRAMES))
-    if starts[-1] + WINDOW_FRAMES < num_frames:  # 끝부분이 남으면 끝에 맞춘 창을 하나 더 (마지막 소리도 보도록)
+    if starts[-1] + WINDOW_FRAMES < num_frames:  # 끝부분이 남으면 끝에 맞춘 구간을 하나 더 (마지막 소리도 보도록)
         starts.append(num_frames - WINDOW_FRAMES)
 
     return starts
 
 
-def window_vectors(frames):  # 프레임 특징 (T, 1024) → 창마다 평균 벡터 (창 수, 1024), 시작 프레임 목록
+def window_vectors(frames):  # 프레임 특징 (T, 1024) → 구간마다 평균 벡터 (구간 수, 1024), 시작 프레임 목록
 
     starts = window_starts(frames.shape[0])
     vectors = np.stack([pool(frames[s:s + WINDOW_FRAMES]) for s in starts])
@@ -96,7 +99,7 @@ def window_vectors(frames):  # 프레임 특징 (T, 1024) → 창마다 평균 �
     return vectors, starts
 
 
-def window_z(errors, reference):  # 창 오차 (창 수, t 수) → t별 z (dev real 창 기준)
+def window_z(errors, reference):  # 구간 오차 (구간 수, t 수) → t별 z (dev real 구간 기준)
 
     return (errors - np.array(reference["window_mean"])) / np.array(reference["window_std"])
 
@@ -110,10 +113,10 @@ def build_reference():
     model, mean, std = load_rdm()
     noises = make_fixed_noises()
     extractor, xlsr = load_xlsr()
-    calibration = json.load(open(os.path.join(EVAL_DIR, "calibration.json"), encoding="utf-8"))  # 파일 점수 기준 (evaluate.py)
+    calibration = json.load(open(os.path.join(EVAL_DIR, "calibration.json"), encoding="utf-8"))  # 이상 점수 기준 (evaluate.py)
     rng = np.random.default_rng(SEED)
 
-    # ----- dev real 파일: 평균 이상도 분포, 분포 거리 기준 (임계값과 같은 데이터) -----
+    # ----- dev real 파일: 이상 점수 분포, 분포 거리 기준 (임계값과 같은 데이터) -----
     dev = load_many(DEV_DATA)
     dev_z = to_z(measure_errors(model, standardize(dev["vectors"], mean, std), noises), calibration)  # (dev 수, 3)
     dev_scores = dev_z.mean(axis=1)
@@ -124,7 +127,7 @@ def build_reference():
     fake_z = to_z(measure_errors(model, standardize(ev["vectors"][fake], mean, std), noises), calibration)
     fake_scores = fake_z.mean(axis=1)
 
-    # ----- 평균 이상도 분포 그림: real과 fake를 같은 막대 구간으로 -----
+    # ----- 이상 점수 분포 그림: real과 fake를 같은 막대 구간으로 -----
     lo, hi = np.percentile(np.concatenate([dev_scores, fake_scores]), [0.5, 99.5])  # 아주 드문 끝값은 양 끝 막대에 모은다.
     edges = np.linspace(lo, hi, HIST_BINS + 1)
     hist = {"edges": edges.tolist(),
@@ -143,9 +146,9 @@ def build_reference():
         picked = rng.choice(len(points), size=min(DISPLAY_POINTS, len(points)), replace=False)
         return np.round(points[picked], 2).tolist()
 
-    # ----- dev real 일부의 창 오차 → 창 기준값 -----
+    # ----- dev real 일부의 구간 오차 → 구간 기준값 -----
     items = [it for name in DEV_DATA for it in select_bonafide(name)]
-    picked = rng.choice(len(items), size=min(EXPLAIN_REF_FILES, len(items)), replace=False)  # 언어·데이터가 섞이도록 무작위
+    picked = rng.choice(len(items), size=min(EXPLAIN_REF_FILES, len(items)), replace=False)  # dev 데이터(2019·LibriSpeech)가 섞이도록 무작위
     window_errors, file_index = [], []
     for k, i in enumerate(picked):
         frames = frame_features(load_audio(items[i]["path"]), extractor, xlsr)
@@ -153,13 +156,13 @@ def build_reference():
         window_errors.append(measure_errors(model, standardize(vectors, mean, std), noises))
         file_index += [k] * len(vectors)
         if (k + 1) % 200 == 0:
-            print(f"  창 기준값: {k + 1}/{len(picked)}")
-    window_errors = np.concatenate(window_errors)  # (창 수, t 수)
+            print(f"  구간 기준값: {k + 1}/{len(picked)}")
+    window_errors = np.concatenate(window_errors)  # (구간 수, t 수)
     file_index = np.array(file_index)
     reference = {"window_mean": window_errors.mean(0).tolist(), "window_std": window_errors.std(0).tolist()}
     window_scores = window_z(window_errors, reference).mean(axis=1)
-    max_per_file = np.array([window_scores[file_index == k].max() for k in range(len(picked))])  # 파일마다 "가장 낯선 창"
-    reference["window_threshold"] = float(np.percentile(max_per_file, THRESHOLD_PERCENTILE))  # dev real 파일의 90%는 이 선을 넘는 창이 없다.
+    max_per_file = np.array([window_scores[file_index == k].max() for k in range(len(picked))])  # 파일마다 "가장 낯선 구간"
+    reference["window_threshold"] = float(np.percentile(max_per_file, THRESHOLD_PERCENTILE))  # dev real 파일의 90%는 이 선을 넘는 구간이 없다.
 
     reference.update({
         "dev_scores": dev_scores.tolist(),
@@ -177,8 +180,8 @@ def build_reference():
     os.makedirs(EXPLAIN_DIR, exist_ok=True)
     with open(REFERENCE_PATH, "w", encoding="utf-8") as f:
         json.dump(reference, f)
-    print(f"창 {len(window_errors)}개 (dev real {len(picked)}개 파일): 창 임계값 {reference['window_threshold']:.3f}")
-    print(f"평균 이상도: dev real {len(dev_scores)}개, 임계값 {calibration['threshold']:.3f} | 화면 비교용 eval fake {int(fake.sum())}개")
+    print(f"구간 {len(window_errors)}개 (dev real {len(picked)}개 파일): 구간 임계값 {reference['window_threshold']:.3f}")
+    print(f"이상 점수: dev real {len(dev_scores)}개, 임계값 {calibration['threshold']:.3f} | 화면 비교용 eval fake {int(fake.sum())}개")
     print(f"분포 거리 (t={DIST_TIMESTEPS}): 임계값 {dist_threshold:.3f}, "
           f"eval fake 중 임계값 넘음 {np.mean(mahalanobis(fake_z[:, DIST_IDX], center, inv_cov) > dist_threshold) * 100:.1f}% (참고)")
     print(f"저장 {REFERENCE_PATH}")
@@ -208,7 +211,7 @@ def inspect_audio(wave, source_info, original_sec, truncated):  # wave: 무음�
         notes.append({"level": "warn", "text": f"소리가 깨진(클리핑) 샘플이 {clip_ratio * 100:.2f}% 있습니다."})
     if peak < 0.05:
         notes.append({"level": "warn", "text": f"소리가 매우 작습니다(최대 진폭 {peak:.3f}). 크기는 맞춰서 분석하지만 배경 잡음도 함께 커집니다."})
-    if len(wave) < EXPLAIN_WINDOW_SEC * SAMPLE_RATE:  # 길이별 분석(2026-11-25): 1.5초 미만 dev real 오탐 16.9%, 2초 이상은 3~4%
+    if len(wave) < EXPLAIN_WINDOW_SEC * SAMPLE_RATE:  # 길이별 dev real 오탐(지금 모델, 임계값 90): 1.5초 미만 17.5%, 1.5~2초 7.8%, 2초 이상 9.2%
         notes.append({"level": "warn", "text": f"말소리가 {len(wave) / SAMPLE_RATE:.1f}초로 짧습니다. 2초보다 짧으면 진짜 음성도 점수가 높게 나오기 쉽습니다(1.5초 미만 진짜 음성 오탐 약 17%)."})
     if silence_ratio > 0.5:
         notes.append({"level": "warn", "text": f"쉬는 구간이 {silence_ratio * 100:.0f}%로 많아 말소리가 적습니다."})
@@ -282,7 +285,7 @@ class Explainer:  # 서버를 켤 때 한 번 만들고, 요청마다 analyze_wa
             "feature_type": "xlsr",
             "feature": f"XLS-R 300M {XLSR_LAYER}층 특징의 파일 평균 벡터({XLSR_DIM}차원)",
             "network": f"MLP 디퓨전(DDPM, 잔차 블록 {BLOCKS}개)",
-            "checkpoint_epoch": f"step {self.checkpoint['step']}",  # 화면이 쓰는 이름을 그대로 둔다. (걸음 수)
+            "checkpoint_step": f"step {self.checkpoint['step']}",  # 학습 step 수 (best.pt를 저장한 시점)
             "train_data": " + ".join(TRAIN_DATA) + (" (방 환경·배속 증강)" if AUGMENT else ""),
             "dev_data": " + ".join(DEV_DATA),
             "eval_data": self.reference["meta"]["eval_data"],
@@ -325,14 +328,14 @@ class Explainer:  # 서버를 켤 때 한 번 만들고, 요청마다 analyze_wa
         score = float(file_z.mean())
         threshold = self.calibration["threshold"]
 
-        # ----- 근거: 분포 거리 (참고, 판정에 쓰지 않음) -----
+        # ----- 근거: 분포 거리 (웹, 판정에 쓰지 않음) -----
         point = file_z[DIST_IDX]
         dist_value = float(mahalanobis(point[None], self.dist_center, self.dist_inv_cov)[0])
         dist_threshold = self.reference["distance"]["threshold"]
 
-        # ----- 근거: 2초 창마다 같은 점수 -----
+        # ----- 근거: 구간 이상 점수 (웹), 프레임 이상 점수 (웹) -----
         vectors, starts = window_vectors(frames)
-        win_z = window_z(measure_errors(self.model, standardize(vectors, self.mean, self.std), self.noises), self.reference)  # (창 수, 3)
+        win_z = window_z(measure_errors(self.model, standardize(vectors, self.mean, self.std), self.noises), self.reference)  # (구간 수, 3)
         win_scores = win_z.mean(axis=1)
         T = frames.shape[0]
         segments, sums, counts = [], np.zeros((len(SCORE_TIMESTEPS), T)), np.zeros(T)
@@ -340,9 +343,9 @@ class Explainer:  # 서버를 켤 때 한 번 만들고, 요청마다 analyze_wa
             e = min(s + WINDOW_FRAMES, T)
             segments.append({"start": round(s * XLSR_FRAME_SEC, 3), "end": round(e * XLSR_FRAME_SEC, 3), "score": float(sc),
                              "flagged": bool(sc > self.reference["window_threshold"])})
-            sums[:, s:e] += z[:, None]  # 프레임마다 그 프레임을 덮는 창들의 z를 모은다.
+            sums[:, s:e] += z[:, None]  # 프레임마다 그 프레임을 덮는 구간들의 z를 모은다.
             counts[s:e] += 1
-        frame_z = sums / np.maximum(counts, 1)  # (3, T): 겹친 창의 평균
+        frame_z = sums / np.maximum(counts, 1)  # (3, T): 겹친 구간의 평균. 웹이 t 3개를 평균해 프레임 이상 점수로 그린다.
         flagged = [[seg["start"], seg["end"]] for seg in segments if seg["flagged"]]
         merged = []
         for a, b in flagged:  # 겹치는 구간을 하나로 합친다.
@@ -391,7 +394,7 @@ if __name__ == "__main__":
         explainer = Explainer()
         result = explainer.analyze(sys.argv[1], {"ext": os.path.splitext(sys.argv[1])[1].lstrip(".")})
         d = result["distance"]
-        print(f"판정: {'딥보이스 의심' if result['verdict'] == 'spoof' else '진짜 음성 범위'} (평균 이상도 {result['score']:.3f}, 임계값 {result['threshold']:.3f})")
+        print(f"판정: {'딥보이스 의심' if result['verdict'] == 'spoof' else '진짜 음성 범위'} (이상 점수 {result['score']:.3f}, 임계값 {result['threshold']:.3f})")
         print(f"분포 거리(참고): {d['value']:.3f} (기준 {d['threshold']:.3f}) {'범위 밖' if d['flag'] else '범위 안'}")
         print("2초 구간: " + ", ".join(f"{s['start']:.0f}–{s['end']:.1f}초 {s['score']:+.2f}{'*' if s['flagged'] else ''}" for s in result["segments"]))
         for line in result["summary"]:

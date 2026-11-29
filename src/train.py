@@ -8,7 +8,7 @@
 # 읽는 파일: outputs/rdm_features_xlsr_l22/ 의 TRAIN_DATA·DEV_DATA 벡터 (preprocess.py가 만든 것)
 # 만드는 파일 (outputs/<RUN_NAME>/checkpoints 폴더)
 #   best.pt         : dev real 손실이 가장 낮았던 모델 + 표준화 통계(train real 평균·표준편차)
-#   history.csv     : VAL_EVERY걸음마다 train/dev 손실
+#   history.csv     : VAL_EVERY step마다 train/dev 손실
 #   loss_curve.png  : 손실 곡선
 #
 # 이 파일의 forward_diffusion, standardize, RDM은 evaluate.py와 웹(explain.py)에서도 그대로 쓴다.
@@ -214,7 +214,7 @@ if __name__ == "__main__":
     print(f"RDM 가중치 {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M")
     val_t, val_noise = make_val_problem(len(x_dev))
 
-    # ----- 학습: STEPS걸음. 학습 real을 섞어서 앞에서부터 256개씩, 다 쓰면 다시 섞는다 -----
+    # ----- 학습: STEPS step. 학습 real을 섞어서 앞에서부터 256개씩, 다 쓰면 다시 섞는다 -----
     history, best_loss, start = [], float("inf"), time.time()
     order, pos = torch.randperm(len(x_train), device=DEVICE), 0  # 순서와 지금 위치
     for step in range(1, STEPS + 1):
@@ -233,7 +233,7 @@ if __name__ == "__main__":
         nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)  # gradient가 갑자기 커지는 것을 막는다.
         optimizer.step()
 
-        if step % VAL_EVERY == 0:  # 500걸음마다 dev real 손실
+        if step % VAL_EVERY == 0:  # 500 step마다 dev real 손실
             val_loss = validate(model, x_dev, val_t, val_noise)
             history.append({"step": step, "train_loss": loss.item(), "val_loss": val_loss})
             if val_loss < best_loss:  # 가장 좋았던 모델만 남긴다. (조기 종료와 같은 효과)
@@ -242,7 +242,7 @@ if __name__ == "__main__":
                             "train_data": TRAIN_DATA, "augment": AUGMENT,  # 무엇으로 학습했는지
                             "mean": mean, "std": std,  # 평가·웹에서 똑같이 표준화하려고 함께 저장한다.
                             "model": model.state_dict()}, os.path.join(CHECKPOINT_DIR, "best.pt"))
-            if step % (VAL_EVERY * 10) == 0:  # 5,000걸음마다 출력
+            if step % (VAL_EVERY * 10) == 0:  # 5,000 step마다 출력
                 print(f"step {step:5d} | train {loss.item():.4f} | dev real {val_loss:.4f} | best {best_loss:.4f} | {time.time() - start:.0f}초")
 
     # ----- 기록 -----
