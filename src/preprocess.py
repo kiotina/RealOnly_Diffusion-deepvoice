@@ -453,13 +453,13 @@ def load_split(name, variant="clean"):  # 저장한 창 벡터 묶음 하나를 
     return {key: data[key] for key in data.files}
 
 
-def load_many(names, variants=("clean",)):  # 여러 데이터·증강을 이어 붙여 불러온다. source: 각 창이 어느 묶음에서 왔는지
+def load_many(names, variants=("clean",)):  # 여러 데이터·증강을 이어 붙여 불러온다. origin: 각 창이 어느 묶음에서 왔는지
 
     parts = []
     for name in names:
         for variant in variants:
             part = load_split(name, variant)
-            part["source"] = np.full(len(part["file_id"]), f"{name}_{variant}")  # 예: "2019_train_clean"
+            part["origin"] = np.full(len(part["file_id"]), f"{name}_{variant}")  # 예: "2019_train_clean" ("source"는 jitter·shimmer·HNR 특징 이름이라 겹치지 않게)
             parts.append(part)
 
     return {key: np.concatenate([p[key] for p in parts]) for key in parts[0]}  # 같은 열끼리 이어 붙인다.

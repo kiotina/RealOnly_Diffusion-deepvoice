@@ -84,7 +84,7 @@ DATASETS = {  # 데이터 이름 → 라벨 파일, 음성 폴더, 칸 번호. �
 #   c 없음:          RUN_NAME = "phonetic_w1s_c_none",     C_FEATURES = []
 #   c = F0 + 유성음: RUN_NAME = "phonetic_w1s_c_f0voice",  C_FEATURES = ["f0", "voicing"]
 # (XLS-R 모델 설정은 main 브랜치의 config.py에 그대로 있다)
-RUN_NAME = "phonetic_w1s_c_none"  # 결과 폴더 이름 (outputs/<RUN_NAME>/)
+RUN_NAME = "phonetic_w1s_c_f0voice"  # 결과 폴더 이름 (outputs/<RUN_NAME>/)
 TRAIN_DATA = ["2019_train"]  # 학습할 real. bona fide만 쓴다.
 DEV_DATA = ["2019_dev"]  # 조기 종료·보정·임계값용 real (bona fide만)
 AUGMENT = False  # 1차 실험은 증강을 끈다. True면 학습 real마다 증강본 하나를 더한다.
@@ -178,7 +178,7 @@ X_FEATURES = ["spec", "vocal_tract", "formant", "formant_consistency", "articula
 # c: 노이즈 없이 힌트로만 주는 조건. 오차는 x에서만 잰다. [] = 조건 없음
 #   "f0"      : 성대가 1초에 몇 번 떠는지 (음높이)
 #   "voicing" : 창 안에서 성대가 떠는 프레임의 비율 (유성음 여부)
-C_FEATURES = []
+C_FEATURES = ["f0", "voicing"]
 
 # ----- 특징 계산 세부값 (1차 실험 기본값. 결과를 보고 다시 정한다) -----
 FRAME_STEP_SEC = 0.01  # 창 안에서 특징을 재는 프레임 간격 (10ms)
