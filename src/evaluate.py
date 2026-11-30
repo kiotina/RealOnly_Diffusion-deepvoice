@@ -136,7 +136,12 @@ def score_test_samples(model, mean, std, noises, calibration, out_path):  # 폴�
 
     extractor, xlsr = load_xlsr()  # test_samples는 벡터가 저장되어 있지 않아서 여기서 XLS-R로 뽑는다.
     rows = []
-    for name in sorted(os.listdir(TEST_SAMPLES_DIR)):  # 파일 이름순
+    names = []  # test_samples 아래 모든 음성 파일 (하위 폴더 포함. 예: pbl_drive/KOR/...)
+    for folder, sub_folders, files in os.walk(TEST_SAMPLES_DIR):
+        for file in files:
+            if file.lower().endswith((".wav", ".flac", ".mp3", ".m4a")):  # 음성 파일만 (txt 등은 건너뛴다)
+                names.append(os.path.relpath(os.path.join(folder, file), TEST_SAMPLES_DIR))  # test_samples 기준 경로
+    for name in sorted(names):  # 경로 이름순
         try:
             wave = load_audio(os.path.join(TEST_SAMPLES_DIR, name))  # 학습과 같은 음성 읽기
         except ValueError as error:  # 소리가 없는 파일 (load_audio가 낸 오류)
@@ -154,7 +159,7 @@ def score_test_samples(model, mean, std, noises, calibration, out_path):  # 폴�
 
     print(f"\ntest_samples {len(rows)}개 (임계값 {calibration['threshold']:.3f})")
     for row in rows:
-        print(f"  {row['file'][:50]:50s} {row['seconds']:5.1f}초 | 점수 {row['score']:7.3f} → {row['pred']}")
+        print(f"  {row['file'][-50:]:50s} {row['seconds']:5.1f}초 | 점수 {row['score']:7.3f} → {row['pred']}")
 
 
 # ===============================

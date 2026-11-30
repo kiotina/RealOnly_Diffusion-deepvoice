@@ -56,14 +56,38 @@ DATASETS = {  # 데이터 이름 → 라벨 파일, 음성 폴더, 칸 번호. �
     # "speakers"에는 폴더 이름의 일부를 적는다. 폴더 이름이 이 중 하나를 포함하면 그 데이터에 넣는다. (""는 모든 폴더)
     "libri_train": {"audio_dir": os.path.join(DATASET_ROOT, "LibriSpeech", "dev-clean"), "speakers": [""]},  # 2,703문장
     "libri_dev": {"audio_dir": os.path.join(DATASET_ROOT, "LibriSpeech", "test-clean"), "speakers": [""]},  # 2,620문장
+    # ----- 한국어 (한국어 모델용. 모두 진짜 사람 음성이고, 한국어 fake는 없다) -----
+    # KsponSpeech(AIHub "한국어 음성"): 약 2,000명의 자유 대화. 화자 이름표가 없어서 화자 기준 분할을 못 하므로 꺼내 둔 것을 모두 학습에 쓴다.
+    # zip에서 일부만 wav로 꺼내 두었다. (커밋 da18d8e의 prepare_kspon.py,1.5초보다 짧은 문장은 버림)
+    "kspon_train": {"audio_dir": os.path.join(DATASET_ROOT, "AI-Hub_한국어 음성", "wav", "train"), "speakers": [""]},  # KsponSpeech_01에서 25번째마다, 4,603문장
+    "kspon_eval": {"audio_dir": os.path.join(DATASET_ROOT, "AI-Hub_한국어 음성", "wav", "dev"), "speakers": [""]},  # KsponSpeech_eval(clean·other)에서 3번째마다, 1,483문장
+    # AIHub 원천데이터: 화자 이름표가 있는 5명. 폴더 이름(= 화자)으로 학습 3명, dev 2명으로 나눈다.
+    "aihub_train": {
+        "audio_dir": os.path.join(DATASET_ROOT, "원천데이터"),
+        "speakers": [
+            "KYG",  # 녹음 부스 낭독 (원래 48kHz → 읽을 때 16kHz로), 1,772문장
+            "1526752256",  # 자유대화, 실내, 남성, 500문장
+            "1524374974",  # 자유대화, 실내, 여성, 500문장
+        ],
+    },
+    "aihub_dev": {  # 학습에 안 쓴 화자 2명. 웹에 들어올 일상 녹음과 비슷한 실내 자유대화라서 임계값 기준으로 둔다.
+        "audio_dir": os.path.join(DATASET_ROOT, "원천데이터"),
+        "speakers": [
+            "1527404971",  # 자유대화, 실내, 남성, 500문장
+            "1536505292",  # 자유대화, 실내, 여성, 500문장
+        ],
+    },
 }
 
-# 모델 두 개. 아래 네 줄만 바꿔서 고른다. (학습 seed 3개 평균 EER은 docs/model_explanation.md)
+# 모델 세 개. 아래 네 줄만 바꿔서 고른다. (학습 seed 3개 평균 EER은 docs/model_explanation.md)
 #   논문용: RUN_NAME = "rdm_xlsr_l22",          TRAIN_DATA = ["2019_train"], DEV_DATA = ["2019_dev"], AUGMENT = False  (2019 EER 11.49%)
-#   시연용: RUN_NAME = "rdm_xlsr_l22_en_libri", 아래 값 (2019 EER 13.01%, 방 환경 23.92%, ASVspoof 5 17.24%)
-RUN_NAME = "rdm_xlsr_l22_en_libri"  # 결과 폴더 이름 (outputs/<RUN_NAME>/)
-TRAIN_DATA = ["2019_train", "libri_train"]  # 학습할 real (영어 스튜디오 + 영어 오디오북). bona fide만 쓴다.
-DEV_DATA = ["2019_dev", "libri_dev"]  # 조기 종료·보정·임계값용 real (학습에 안 쓴 화자들, 깨끗한 그대로)
+#   영어 시연용: RUN_NAME = "rdm_xlsr_l22_en_libri", TRAIN_DATA = ["2019_train", "libri_train"], DEV_DATA = ["2019_dev", "libri_dev"], AUGMENT = True
+#               (2019 EER 13.01%, 방 환경 23.92%, ASVspoof 5 17.24%)
+#   한국어 시연용: RUN_NAME = "rdm_xlsr_l22_ko", 아래 값. 한국어 fake가 없어서 판단은 test_samples로만 한다.
+#               (evaluate.py가 내는 2019·ASVspoof 5 지표는 "한국어 real만 배운 모델이 영어를 보면" 참고용)
+RUN_NAME = "rdm_xlsr_l22_ko"  # 결과 폴더 이름 (outputs/<RUN_NAME>/)
+TRAIN_DATA = ["kspon_train", "kspon_eval", "aihub_train"]  # 학습할 real (KsponSpeech 전부 + AIHub 화자 3명). bona fide만 쓴다.
+DEV_DATA = ["aihub_dev"]  # 조기 종료·보정·임계값용 real (학습에 안 쓴 AIHub 화자 2명, 깨끗한 그대로)
 AUGMENT = True  # True면 학습 real마다 증강본 하나를 더한다. (방 환경 또는 배속 중 무작위 하나)
 
 EVAL_DATA = "2019_eval"  # 최종 평가에 쓸 데이터 (여기서 처음으로 spoof를 본다)
