@@ -106,11 +106,19 @@ def select_eval_items():  # eval 파일 목록 (real + fake). EVAL_LIMIT가 있�
     return items
 
 
-def select_extra_eval(name):  # EXTRA_EVAL 데이터: 라벨 파일 중 실제로 내려받아 둔, 코덱 없는 파일만
+def select_extra_eval(name):  # EXTRA_EVAL 데이터: 라벨 파일 중 실제로 내려받아 둔 파일 (ASVspoof 5는 코덱 없는 것만)
 
-    have = set(os.listdir(DATASETS[name]["audio_dir"]))  # 폴더에 있는 파일 이름 (일부만 내려받았으므로)
-    items = [it for it in read_protocol(name) if it["codec"] == "-" and os.path.basename(it["path"]) in have]
-    print(f"[{name}] 코덱 없는 파일 {len(items)}개 (real {sum(it['label'] == 'bonafide' for it in items)})")
+    have = set(os.listdir(DATASETS[name]["audio_dir"]))  # 폴더에 있는 파일 이름 (ASVspoof 5는 일부만 내려받았으므로)
+    items = [it for it in read_protocol(name) if os.path.basename(it["path"]) in have]
+    if DATASETS[name].get("codec_free_only"):  # ASVspoof 5: 코덱을 거치지 않은 파일만 ("-")
+        items = [it for it in items if it["codec"] == "-"]
+
+    if len(items) > EXTRA_EVAL_LIMIT:  # 2021 LA(18만 개)처럼 많으면 무작위로 EXTRA_EVAL_LIMIT개만 (언제 돌려도 같은 파일)
+        generator = torch.Generator().manual_seed(SEED)
+        picked = torch.randperm(len(items), generator=generator)[:EXTRA_EVAL_LIMIT]
+        items = [items[i] for i in sorted(picked.tolist())]
+
+    print(f"[{name}] 평가 파일 {len(items)}개 (real {sum(it['label'] == 'bonafide' for it in items)})")
 
     return items
 
@@ -236,6 +244,9 @@ ALL_FEATURES = ["spec", "vocal_tract", "formant", "formant_consistency", "articu
 
 
 def window_starts(num_samples):  # 창 시작점(샘플) 목록. 처음 창과 끝 창은 고정하고, 그 사이를 WINDOW_HOP_RATIO만큼씩 채운다.
+
+    if WINDOW_SEC is None:  # 창 없음: 파일 전체가 창 하나 (0초부터 끝까지)
+        return [0]
 
     win = int(WINDOW_SEC * SAMPLE_RATE)  # 창 하나의 샘플 수 (1초 = 16,000)
     hop = int(win * WINDOW_HOP_RATIO)  # 창을 옮기는 간격 (반씩 겹치면 0.5초 = 8,000)
@@ -380,8 +391,9 @@ def file_windows(wave):  # 음성 하나 → [(시작 초, 특징 묶음), ...].
     sound, point_process, tracks = frame_tracks(wave)  # 프레임 값은 파일 전체에서 한 번만 잰다. (창마다 다시 재지 않는다)
     spec, spec_times = spectrogram_bands(wave)
     windows = []
+    window_len = len(wave) / SAMPLE_RATE if WINDOW_SEC is None else WINDOW_SEC  # 창 길이(초). 창 없음이면 파일 전체 길이
     for start in window_starts(len(wave)):
-        t0, t1 = start / SAMPLE_RATE, start / SAMPLE_RATE + WINDOW_SEC  # 창 구간(초)
+        t0, t1 = start / SAMPLE_RATE, start / SAMPLE_RATE + window_len  # 창 구간(초)
         feats = window_features(wave, sound, point_process, tracks, spec, spec_times, t0, t1)
         if feats is not None:
             windows.append((t0, feats))
@@ -400,7 +412,7 @@ def build_split(items, name, variant):  # name: 데이터 이름, variant: "clea
         print(f"[{name}_{variant}] 이미 있음")
         return
 
-    rows = {key: [] for key in ALL_FEATURES + ["file_id", "label", "attack_id", "speaker_id", "start_sec"]}  # 창 하나 = 한 줄
+    rows = {key: [] for key in ALL_FEATURES + ["file_id", "label", "attack_id", "speaker_id", "start_sec", "duration_sec"]}  # 창 하나 = 한 줄
     skipped = {"skipped_file_id": [], "skipped_label": [], "skipped_reason": []}  # 분석하지 않은 파일 (결과와 함께 밝힌다)
 
     for i, item in enumerate(items):
@@ -427,11 +439,12 @@ def build_split(items, name, variant):  # name: 데이터 이름, variant: "clea
             for key in ["file_id", "label", "attack_id", "speaker_id"]:
                 rows[key].append(item[key])
             rows["start_sec"].append(start_sec)
+            rows["duration_sec"].append(len(wave) / SAMPLE_RATE)  # 이 창이 나온 파일의 말소리 길이 (평가에서 길이 구간별로 볼 때 쓴다)
 
         if (i + 1) % 500 == 0:  # 진행 상황
             print(f"  [{name}_{variant}] {i + 1}/{len(items)} 파일, 창 {len(rows['start_sec'])}개")
 
-    arrays = {key: np.array(value, dtype=np.float32) if key in ALL_FEATURES + ["start_sec"] else np.array(value)
+    arrays = {key: np.array(value, dtype=np.float32) if key in ALL_FEATURES + ["start_sec", "duration_sec"] else np.array(value)
               for key, value in rows.items()}
     np.savez(out_path, **arrays, **{key: np.array(value) for key, value in skipped.items()})
 
@@ -480,7 +493,7 @@ def stack_features(data, names):  # 불러온 묶음에서 고른 특징들만 �
 if __name__ == "__main__":
 
     os.makedirs(FEATURE_DIR, exist_ok=True)
-    print(f"창 {WINDOW_SEC:g}초, 이동 {WINDOW_SEC * WINDOW_HOP_RATIO:g}초 → {FEATURE_DIR}")
+    print(f"창 {'없음 (파일 전체)' if WINDOW_SEC is None else f'{WINDOW_SEC:g}초, 이동 {WINDOW_SEC * WINDOW_HOP_RATIO:g}초'} → {FEATURE_DIR}")
 
     for name in TRAIN_DATA:  # 학습 real: 원본 (+ 증강본)
         items = select_bonafide(name)

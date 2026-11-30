@@ -50,6 +50,15 @@ DATASETS = {  # 데이터 이름 → 라벨 파일, 음성 폴더, 칸 번호. �
         "protocol": os.path.join(DATASET_ROOT, "ASVspoof5", "ASVspoof5.eval.track_1.tsv"),
         "audio_dir": os.path.join(DATASET_ROOT, "ASVspoof5", "flac_E_eval"),
         "columns": {"speaker_id": 0, "file_id": 1, "codec": 3, "attack_id": 7, "label": 8},
+        "codec_free_only": True,  # 평가에는 코덱을 거치지 않은 파일만 쓴다.
+    },
+    # ASVspoof 2021 LA eval: 2019 eval 음성을 전화·코덱으로 전송한 것. 화자·문장이 2019 eval과 같아서 평가에만 쓴다.
+    # 라벨 한 줄: "LA_0009 LA_E_9332881 alaw ita_tx A07 spoof notrim eval" (codec 칸: none, alaw, ulaw, gsm, pstn, g722, opus)
+    # 18만 개라서 SEED로 EXTRA_EVAL_LIMIT개만 무작위로 고른다.
+    "2021_eval": {
+        "protocol": os.path.join(DATASET_ROOT, "ASVspoof2021_LA_eval", "keys", "LA", "CM", "trial_metadata.txt"),
+        "audio_dir": os.path.join(DATASET_ROOT, "ASVspoof2021_LA_eval", "flac"),
+        "columns": {"speaker_id": 0, "file_id": 1, "codec": 2, "attack_id": 4, "label": 5},
     },
     # LibriSpeech: 영어 오디오북 낭독 (LibriVox). 스튜디오(2019)와 다른 녹음 조건의 real을 더한다. 라벨 파일 없이 폴더째 모두 real로 읽는다.
     # Hugging Face(openslr/librispeech_asr)에서 받아 화자/챕터 폴더에 flac으로 풀었다. dev-clean과 test-clean은 화자가 겹치지 않는다. (각 40명)
@@ -80,18 +89,20 @@ DATASETS = {  # 데이터 이름 → 라벨 파일, 음성 폴더, 칸 번호. �
     },
 }
 
-# phonetic 1차 실험: 영어, ASVspoof 2019 LA만, 증강 끔. 조건 c만 바꿔 두 번 돌린다. (6. 음성학 특징의 C_FEATURES)
-#   c 없음:          RUN_NAME = "phonetic_w1s_c_none",     C_FEATURES = []
-#   c = F0 + 유성음: RUN_NAME = "phonetic_w1s_c_f0voice",  C_FEATURES = ["f0", "voicing"]
+# phonetic 1차 실험 (1초 창, LA19만, 증강 끔): 조건 c만 바꿔 두 번 돌렸다.
+#   c 없음:          RUN_NAME = "phonetic_w1s_c_none",     C_FEATURES = [],                 WINDOW_SEC = 1.0, TRAIN_DATA = ["2019_train"], DEV_DATA = ["2019_dev"], EXTRA_EVAL = []
+#   c = F0 + 유성음: RUN_NAME = "phonetic_w1s_c_f0voice",  C_FEATURES = ["f0", "voicing"],  (나머지 같음)
+# phonetic 2차 실험 (지금): 창 없이 파일 전체, 영어 real 넓히기 (LA19 + LibriSpeech), 평가에 ASVspoof 5·2021 LA 추가
 # (XLS-R 모델 설정은 main 브랜치의 config.py에 그대로 있다)
-RUN_NAME = "phonetic_w1s_c_f0voice"  # 결과 폴더 이름 (outputs/<RUN_NAME>/)
-TRAIN_DATA = ["2019_train"]  # 학습할 real. bona fide만 쓴다.
-DEV_DATA = ["2019_dev"]  # 조기 종료·보정·임계값용 real (bona fide만)
-AUGMENT = False  # 1차 실험은 증강을 끈다. True면 학습 real마다 증강본 하나를 더한다.
+RUN_NAME = "phonetic_wfull_en"  # 결과 폴더 이름 (outputs/<RUN_NAME>/)
+TRAIN_DATA = ["2019_train", "libri_train"]  # 학습할 real. bona fide만 쓴다. (libri_train = LibriSpeech dev-clean)
+DEV_DATA = ["2019_dev", "libri_dev"]  # 조기 종료·보정·임계값용 real (bona fide만. libri_dev = LibriSpeech test-clean)
+AUGMENT = False  # 증강을 끈다. True면 학습 real마다 증강본 하나를 더한다.
 
 EVAL_DATA = "2019_eval"  # 최종 평가에 쓸 데이터 (여기서 처음으로 spoof를 본다)
 EVAL_LIMIT = 8000  # eval에서 무작위로 이 개수만 평가한다. 지금까지 비교에 쓴 표본과 같다. (None = 전체)
-EXTRA_EVAL = []  # EVAL_DATA 말고 더 평가할 데이터. 1차 실험은 LA19만 본다. (예: ["5_eval"] = ASVspoof 5 중 코덱 없는 파일)
+EXTRA_EVAL = ["5_eval", "2021_eval"]  # EVAL_DATA 말고 더 평가할 데이터 (5_eval = ASVspoof 5 중 코덱 없는 파일, 2021_eval = 2021 LA 표본)
+EXTRA_EVAL_LIMIT = 8000  # EXTRA_EVAL 중 이보다 많은 데이터(2021 LA)는 SEED로 이 개수만 무작위로 고른다.
 
 
 # ===============================
@@ -153,13 +164,16 @@ AUGMENT_SPEEDS = [0.9, 1.1, 1.2]  # 0.9 = 약 2음 낮게, 1.1 = 약 2음 높게
 # 5. 창 (길이가 단서가 되지 않도록 모든 음성을 같은 길이의 창으로 잘라 본다)
 # ===============================
 
-WINDOW_SEC = 1.0  # 창 길이(초). 1차 실험은 1초 (짧은 음성이 많아서). 데이터셋이 바뀌면 2.0도 본다.
-WINDOW_HOP_RATIO = 0.5  # 처음 창과 끝 창은 고정하고, 그 사이를 창 길이 × 이 값만큼씩 옮기며 채운다. 0.5 = 반씩 겹침, 1.0 = 겹치지 않음
+WINDOW_SEC = None  # 창 길이(초). None = 창으로 자르지 않고 파일 전체가 창 하나 (2차 실험). 1차 실험은 1.0
+WINDOW_HOP_RATIO = 0.5  # (창이 있을 때만) 처음 창과 끝 창은 고정하고, 그 사이를 창 길이 × 이 값만큼씩 옮기며 채운다. 0.5 = 반씩 겹침
 # 창 길이를 꽉 채우지 못하는 조각은 쓰지 않는다. 유성음이 하나도 없는 창은 버린다.
+# 파일 전체를 쓰면 길이가 점수를 움직일 수 있어서, 평가에서 아래 길이 구간마다 오탐률·EER을 따로 낸다.
+LENGTH_BINS_SEC = [1, 2, 4, 8]  # 말소리 길이 구간의 경계(초): 1~2, 2~4, 4~8, 8초 이상
 
 # 창 벡터 저장 폴더. 모든 특징을 한 번에 뽑아 두고, 학습할 때 X_FEATURES·C_FEATURES에 있는 것만 골라 쓴다.
-# 창 설정이 바뀌면 다른 폴더가 되므로, 예전 창으로 뽑은 특징을 잘못 섞어 쓸 일이 없다. (예: phonetic_features_w1s_h0.5)
-FEATURE_DIR = os.path.join(OUTPUT_DIR, f"phonetic_features_w{WINDOW_SEC:g}s_h{WINDOW_HOP_RATIO:g}")
+# 창 설정이 바뀌면 다른 폴더가 되므로, 예전 창으로 뽑은 특징을 잘못 섞어 쓸 일이 없다. (예: phonetic_features_w1s_h0.5, phonetic_features_wfull)
+FEATURE_DIR = os.path.join(OUTPUT_DIR, "phonetic_features_wfull" if WINDOW_SEC is None
+                           else f"phonetic_features_w{WINDOW_SEC:g}s_h{WINDOW_HOP_RATIO:g}")
 
 
 # ===============================
@@ -178,7 +192,7 @@ X_FEATURES = ["spec", "vocal_tract", "formant", "formant_consistency", "articula
 # c: 노이즈 없이 힌트로만 주는 조건. 오차는 x에서만 잰다. [] = 조건 없음
 #   "f0"      : 성대가 1초에 몇 번 떠는지 (음높이)
 #   "voicing" : 창 안에서 성대가 떠는 프레임의 비율 (유성음 여부)
-C_FEATURES = ["f0", "voicing"]
+C_FEATURES = []  # 1차 실험에서 c가 있어도 없어도 같아서(37.59% vs 36.99%), 2차는 단순한 쪽(c 없음)으로
 
 # ----- 특징 계산 세부값 (1차 실험 기본값. 결과를 보고 다시 정한다) -----
 FRAME_STEP_SEC = 0.01  # 창 안에서 특징을 재는 프레임 간격 (10ms)

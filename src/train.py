@@ -201,7 +201,8 @@ def save_loss_curve(history, out_path):  # train/dev 손실 곡선
     ax.plot(steps, [row["val_loss"] for row in history], label="val (dev real)")
     ax.set_xlabel("step")
     ax.set_ylabel("MSE")
-    ax.set_title(f"{RUN_NAME}: phonetic {WINDOW_SEC:g}s windows, c = {C_FEATURES or 'none'}")
+    window = "whole file" if WINDOW_SEC is None else f"{WINDOW_SEC:g}s windows"  # 창 없음이면 파일 전체
+    ax.set_title(f"{RUN_NAME}: phonetic {window}, c = {C_FEATURES or 'none'}")
     ax.legend()
     fig.tight_layout()
     fig.savefig(out_path, dpi=120)

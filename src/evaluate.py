@@ -10,6 +10,8 @@
 #     = "이 창에서 어느 특징이 real과 얼마나 어긋났나". 판정에는 쓰지 않고 설명으로만 쓴다.
 #   파일: 창 점수의 평균 = 파일 점수 → dev real 파일 점수의 90백분위(THRESHOLD_PERCENTILE)를 넘으면 spoof
 #   창 임계값(dev real 창 점수의 90백분위)은 "수상한 창" 표시용이다.
+#   창이 없으면(config WINDOW_SEC = None) 파일 하나 = 창 하나라서 창 점수가 곧 파일 점수다.
+#   길이 구간(LENGTH_BINS_SEC)마다 오탐률·탐지율·EER을 따로 낸다. (길이가 점수를 움직이는지 보려고)
 # 분석하지 않은 파일(말소리 1초 미만, 유성음 창 없음, 모든 창에 빈 값)은 지표에서 빼고 개수를 real/fake별로 밝힌다.
 #
 # 읽는 파일: FEATURE_DIR 의 dev·eval 창 벡터 (preprocess.py), checkpoints/best.pt (train.py)
@@ -65,13 +67,13 @@ def make_fixed_noises(x_dim):  # 모든 창이 똑같은 노이즈 16개로 시�
     return torch.randn((NOISE_COUNT, x_dim), generator=generator).to(DEVICE)  # (16, x 차원)
 
 
-def load_windows(name, checkpoint):  # 저장한 창 벡터 → 표준화한 x, c, 창 정보, 특징별 차원, 분석하지 않은 파일 수
+def load_windows(names, checkpoint):  # 저장한 창 벡터(데이터 이름 목록) → 표준화한 x, c, 창 정보, 특징별 차원, 분석하지 않은 파일 수
 
-    data = load_many([name])
-    x, c, keep = pick_inputs(data, name)  # 켠 특징만 고르고 빈 값 창을 버린다. (학습 때와 똑같이)
+    data = load_many(names)
+    x, c, keep = pick_inputs(data, "+".join(names))  # 켠 특징만 고르고 빈 값 창을 버린다. (학습 때와 똑같이)
     x = standardize(x, checkpoint["x_mean"], checkpoint["x_std"])  # train real 통계로 표준화
     c = standardize(c, checkpoint["c_mean"], checkpoint["c_std"])
-    info = {key: data[key][keep] for key in ["file_id", "label", "attack_id", "start_sec", "origin"]}  # 남은 창의 정보
+    info = {key: data[key][keep] for key in ["file_id", "label", "attack_id", "start_sec", "duration_sec", "origin"]}  # 남은 창의 정보
     dims = [data[feature].shape[1] for feature in X_FEATURES]  # x 안에서 특징 묶음마다 몇 칸인지 (예: spec 64, vocal_tract 32, ...)
 
     # 분석하지 않은 파일: 전처리에서 버린 것(short, no_voiced) + 창이 모두 빈 값이라 여기서 빠진 것(all_nan)
@@ -143,7 +145,7 @@ def summarize_files(windows, window_threshold):  # 창 → 파일: 창 점수 �
         return sums / counts.reshape((-1,) + (1,) * (values.ndim - 1))
 
     return {"file_id": files, "label": windows["label"][first], "attack_id": windows["attack_id"][first],
-            "origin": windows["origin"][first], "num_windows": counts,
+            "origin": windows["origin"][first], "duration_sec": windows["duration_sec"][first], "num_windows": counts,
             "num_over": np.bincount(inverse, weights=(windows["score"] > window_threshold).astype(float)).astype(int),  # 창 임계값을 넘은 창 수
             "score": mean_per_file(windows["score"]), "z_feature": mean_per_file(windows["z_feature"])}
 
@@ -183,6 +185,33 @@ def compute_metrics(labels, attacks, scores, threshold):  # labels: "bonafide"/"
         }
 
     return metrics
+
+
+def length_report(files, threshold):  # 말소리 길이 구간마다 파일 수, 오탐률, 탐지율, EER. 길이가 점수를 움직이는지 본다.
+
+    edges = LENGTH_BINS_SEC + [float("inf")]  # 예: 1, 2, 4, 8, ∞ → 구간 1~2, 2~4, 4~8, 8초 이상
+    report = {}
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        name = f"{lo}~{hi}초" if hi != float("inf") else f"{lo}초 이상"
+        use = (files["duration_sec"] >= lo) & (files["duration_sec"] < hi)
+        y = (files["label"][use] == "spoof").astype(int)  # fake=1, real=0
+        scores = files["score"][use]
+        report[name] = {
+            "num_real": int((y == 0).sum()), "num_fake": int((y == 1).sum()),
+            "false_alarm_rate": float((scores[y == 0] > threshold).mean()) if (y == 0).any() else None,  # 이 구간 real 오탐
+            "detection_rate": float((scores[y == 1] > threshold).mean()) if (y == 1).any() else None,  # 이 구간 fake 탐지
+            "eer": compute_eer(y, scores) if (y == 0).any() and (y == 1).any() else None,  # real과 fake가 다 있을 때만
+        }
+
+    return report
+
+
+def print_length_report(report):  # length_report를 한 구간에 한 줄로 출력한다. (없는 값은 -)
+
+    for name, r in report.items():
+        show = lambda v: "-" if v is None else f"{v * 100:5.1f}%"
+        print(f"    {name:8s} real {r['num_real']:5d} · fake {r['num_fake']:5d} | 오탐 {show(r['false_alarm_rate'])} | "
+              f"탐지 {show(r['detection_rate'])} | EER {show(r['eer'])}")
 
 
 # ===============================
@@ -306,9 +335,7 @@ if __name__ == "__main__":
     noises = make_fixed_noises(checkpoint["x_dim"])
 
     # ----- dev real: 보정과 임계값 (fake는 쓰지 않는다) -----
-    if len(DEV_DATA) != 1:  # 1차 실험은 2019_dev 하나만 쓴다.
-        raise ValueError("DEV_DATA가 여러 개면 load_windows를 데이터마다 불러 이어 붙이도록 고칠 것")
-    dev_x, dev_c, dev_info, dims, _ = load_windows(DEV_DATA[0], checkpoint)
+    dev_x, dev_c, dev_info, dims, _ = load_windows(DEV_DATA, checkpoint)  # dev 데이터 여러 개면 이어 붙인다. (예: 2019 dev + LibriSpeech test-clean)
     dev_total, dev_feature = measure_errors(model, dev_x, dev_c, noises, dims)
     calibration = calibrate(dev_total, dev_feature)  # 창 오차 기준 (dev real 창 전체)
     dev_windows = {**dev_info, **dict(zip(["score", "z_t", "z_feature"], window_scores(dev_total, dev_feature, calibration)))}
@@ -320,15 +347,21 @@ if __name__ == "__main__":
         json.dump(calibration, f, indent=2)
     print(f"dev real: 창 {len(dev_windows['score'])}개, 파일 {len(dev_files['score'])}개 | "
           f"창 임계값 {calibration['window_threshold']:.3f}, 파일 임계값 {calibration['threshold']:.3f}")
+    for origin in np.unique(dev_files["origin"]):  # dev 묶음마다 오탐률 (한 출처만 유난히 높으면 그 출처 real의 점수 위치가 다르다)
+        part = dev_files["score"][dev_files["origin"] == origin]
+        print(f"  {origin:18s} {len(part):5d}개 | 점수 중앙값 {np.median(part):6.2f} | 오탐 {np.mean(part > calibration['threshold']) * 100:4.1f}%")
+    print("  길이 구간별:")
+    print_length_report(length_report(dev_files, calibration["threshold"]))
 
     # ----- eval: 여기서 처음 fake를 본다. (1차 실험은 방 환경 eval을 하지 않는다) -----
     for eval_name in [EVAL_DATA] + EXTRA_EVAL:
-        x, c, info, _, skipped = load_windows(eval_name, checkpoint)
+        x, c, info, _, skipped = load_windows([eval_name], checkpoint)
         windows = score_windows(model, x, c, info, noises, dims, calibration)
         files = summarize_files(windows, calibration["window_threshold"])
         metrics = compute_metrics(files["label"], files["attack_id"], files["score"], calibration["threshold"])
         metrics["num_files"] = {label: int((files["label"] == label).sum()) for label in ["bonafide", "spoof"]}  # 분석한 파일 수
         metrics["skipped"] = skipped  # 분석하지 않은 파일 수 (이유별, real/fake별)
+        metrics["by_length"] = length_report(files, calibration["threshold"])  # 말소리 길이 구간별 오탐·탐지·EER
         with open(os.path.join(EVAL_DIR, f"metrics_{eval_name}.json"), "w", encoding="utf-8") as f:
             json.dump(metrics, f, indent=2, ensure_ascii=False)
         save_windows(windows, calibration["window_threshold"], os.path.join(EVAL_DIR, f"windows_{eval_name}.csv"))
@@ -340,6 +373,8 @@ if __name__ == "__main__":
               f"EER {metrics['eer'] * 100:.2f}% | AUROC {metrics['auroc']:.4f} | "
               f"오탐률 {metrics['false_alarm_rate'] * 100:.1f}% | 탐지율 {metrics['detection_rate'] * 100:.1f}%")
         print("  공격별 AUROC: " + " ".join(f"{a[1:]}:{m['auroc']:.2f}" for a, m in metrics["per_attack"].items()))
+        print("  길이 구간별:")
+        print_length_report(metrics["by_length"])
         print("  특징별 z 중앙값 (파일, real / fake): " + " | ".join(
             f"{f} {np.median(files['z_feature'][files['label'] == 'bonafide', k]):.2f} / {np.median(files['z_feature'][files['label'] == 'spoof', k]):.2f}"
             for k, f in enumerate(X_FEATURES)))
