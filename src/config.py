@@ -5,8 +5,9 @@
 # 실험할 때는 이 파일의 값만 바꾼다.
 #
 # 전체 흐름
-#   preprocess.py : 음성 → 앞뒤 무음 자름·크기 맞춤 → (증강) → XLS-R 22층 → 프레임 평균 = 파일 벡터(1024) 저장
-#   train.py      : train real 벡터만으로 MLP 디퓨전(RDM) 학습
+#   preprocess.py : 음성 → 앞뒤 무음 자름·크기 맞춤 → (증강) → 1초 창으로 자름 → 창마다 음성학 특징 = 창 벡터 저장
+#                   (phonetic 브랜치: XLS-R 대신 음성학 특징. 기준은 docs/phonetic_criteria.md)
+#   train.py      : train real 창 벡터(x)만으로 MLP 디퓨전(RDM) 학습. 조건(c)이 있으면 함께 넣는다.
 #   evaluate.py   : 노이즈 예측 오차 → dev real 기준 점수·임계값 → eval 지표 + test_samples 판정
 #   explain.py    : 웹용 기준값 만들기, 음성 하나의 판정과 근거(구간 이상 점수 (웹), t별 z)
 #   server.py     : 웹 서버 (브라우저에서 받은 음성을 explain.py로 분석)
@@ -79,20 +80,18 @@ DATASETS = {  # 데이터 이름 → 라벨 파일, 음성 폴더, 칸 번호. �
     },
 }
 
-# 모델 세 개. 아래 네 줄만 바꿔서 고른다. (학습 seed 3개 평균 EER은 docs/model_explanation.md)
-#   논문용: RUN_NAME = "rdm_xlsr_l22",          TRAIN_DATA = ["2019_train"], DEV_DATA = ["2019_dev"], AUGMENT = False  (2019 EER 11.49%)
-#   영어 시연용: RUN_NAME = "rdm_xlsr_l22_en_libri", TRAIN_DATA = ["2019_train", "libri_train"], DEV_DATA = ["2019_dev", "libri_dev"], AUGMENT = True
-#               (2019 EER 13.01%, 방 환경 23.92%, ASVspoof 5 17.24%)
-#   한국어 시연용: RUN_NAME = "rdm_xlsr_l22_ko", 아래 값. 한국어 fake가 없어서 판단은 test_samples로만 한다.
-#               (evaluate.py가 내는 2019·ASVspoof 5 지표는 "한국어 real만 배운 모델이 영어를 보면" 참고용)
-RUN_NAME = "rdm_xlsr_l22_ko"  # 결과 폴더 이름 (outputs/<RUN_NAME>/)
-TRAIN_DATA = ["kspon_train", "kspon_eval", "aihub_train"]  # 학습할 real (KsponSpeech 전부 + AIHub 화자 3명). bona fide만 쓴다.
-DEV_DATA = ["aihub_dev"]  # 조기 종료·보정·임계값용 real (학습에 안 쓴 AIHub 화자 2명, 깨끗한 그대로)
-AUGMENT = True  # True면 학습 real마다 증강본 하나를 더한다. (방 환경 또는 배속 중 무작위 하나)
+# phonetic 1차 실험: 영어, ASVspoof 2019 LA만, 증강 끔. 조건 c만 바꿔 두 번 돌린다. (6. 음성학 특징의 C_FEATURES)
+#   c 없음:          RUN_NAME = "phonetic_w1s_c_none",     C_FEATURES = []
+#   c = F0 + 유성음: RUN_NAME = "phonetic_w1s_c_f0voice",  C_FEATURES = ["f0", "voicing"]
+# (XLS-R 모델 설정은 main 브랜치의 config.py에 그대로 있다)
+RUN_NAME = "phonetic_w1s_c_none"  # 결과 폴더 이름 (outputs/<RUN_NAME>/)
+TRAIN_DATA = ["2019_train"]  # 학습할 real. bona fide만 쓴다.
+DEV_DATA = ["2019_dev"]  # 조기 종료·보정·임계값용 real (bona fide만)
+AUGMENT = False  # 1차 실험은 증강을 끈다. True면 학습 real마다 증강본 하나를 더한다.
 
 EVAL_DATA = "2019_eval"  # 최종 평가에 쓸 데이터 (여기서 처음으로 spoof를 본다)
 EVAL_LIMIT = 8000  # eval에서 무작위로 이 개수만 평가한다. 지금까지 비교에 쓴 표본과 같다. (None = 전체)
-EXTRA_EVAL = ["5_eval"]  # EVAL_DATA 말고 더 평가할 데이터. 내려받아 둔 파일 중 코덱을 거치지 않은 깨끗한 것만 쓴다. (최신 공격 확인용)
+EXTRA_EVAL = []  # EVAL_DATA 말고 더 평가할 데이터. 1차 실험은 LA19만 본다. (예: ["5_eval"] = ASVspoof 5 중 코덱 없는 파일)
 
 
 # ===============================
@@ -106,7 +105,7 @@ OUTPUT_DIR = os.path.join(PROJECT_ROOT, "outputs")  # 어디서 실행하든 항
 # 정답은 파일 이름으로만 적어 둔다(예: real_..., voice_preview_...는 상용 TTS). 모델·임계값은 이 폴더를 전혀 보지 않는다.
 TEST_SAMPLES_DIR = os.path.join(PROJECT_ROOT, "test_samples")
 
-FEATURE_DIR = os.path.join(OUTPUT_DIR, "rdm_features_xlsr_l22")  # 파일 벡터. 데이터·증강마다 한 번만 뽑아 두고 여러 모델이 나눠 쓴다.
+# (창 벡터를 저장하는 FEATURE_DIR은 창 길이에 따라 이름이 바뀌므로 5. 창 절에서 정한다)
 RUN_DIR = os.path.join(OUTPUT_DIR, RUN_NAME)  # 이번 모델의 결과 폴더
 CHECKPOINT_DIR = os.path.join(RUN_DIR, "checkpoints")  # 학습한 모델 (train.py)
 EVAL_DIR = os.path.join(RUN_DIR, f"evaluation_{EVAL_DATA}")  # 평가 결과 (evaluate.py)
@@ -130,6 +129,8 @@ WIN_LENGTH = 400  # 소리 크기를 재는 창 (400샘플 = 25ms). 12.5ms씩 �
 # 크기 맞추기(×1/최대 진폭)를 하면 마이크가 꺼진 녹음의 아주 작은 잡음이 크게 부풀어 "음성"처럼 들어가기 때문이다.
 MIN_PEAK = 0.001
 
+MIN_AUDIO_SEC = 1.0  # 앞뒤 무음을 뺀 말소리가 이보다 짧으면 분석하지 않는다. 학습·검증·평가·웹 모두. (버린 개수는 real/fake별로 기록)
+
 
 # ===============================
 # 4. 증강 (학습 real에만. 평가에서는 eval에 방 환경을 입혀 "방에서 녹음한 소리"에서도 버티는지 본다)
@@ -143,22 +144,62 @@ ROOM_RT60_RANGE = (0.15, 0.6)  # 울림 길이(초): 소리가 60dB 작아질 �
 ROOM_DRR_RANGE = (5.0, 15.0)  # 직접 들어온 소리와 울림의 크기 차이(dB). 클수록 마이크가 입에 가깝다.
 ROOM_SNR_RANGE = (25.0, 40.0)  # 말소리와 바닥 잡음의 크기 차이(dB). 배경에 살짝 깔리는 정도
 ROOM_NOISE_LOW_HZ = 50.0  # 핑크 노이즈에서 이보다 낮은 소리는 뺀다. (귀에 안 들리는 초저음에 힘이 몰려서)
-ROOM_PAD_SEC_RANGE = (0.0, 1.0)  # 앞뒤에 붙이는 "잡음만 있는 구간" 길이(초). 실제 녹음은 말 앞뒤에 방 잡음이 깔린다.
+# (앞뒤에 "잡음만 있는 구간"을 붙이던 ROOM_PAD_SEC_RANGE는 뺐다. 앞뒤 무음이 있느냐 없느냐로 real을 판단하게 되기 때문이다)
 # 배속 증강: 말 속도·목소리 높이를 함께 바꾼다. (테이프를 빨리 감는 것과 같다) 목소리가 높거나 빠른 real도 real로 보게
 AUGMENT_SPEEDS = [0.9, 1.1, 1.2]  # 0.9 = 약 2음 낮게, 1.1 = 약 2음 높게, 1.2 = 약 3음 높게
 
 
 # ===============================
-# 5. XLS-R (특징 추출기. 학습하지 않고 숫자로 바꾸는 일만 한다)
+# 5. 창 (길이가 단서가 되지 않도록 모든 음성을 같은 길이의 창으로 잘라 본다)
 # ===============================
 
-# 음성 파일 하나 → XLS-R 22층 프레임 특징 → 프레임 평균 = 벡터 하나(1024). 그 벡터들 위에서 작은 MLP 디퓨전을 real만으로 학습한다.
-# 판정은 디퓨전의 노이즈 예측 오차로 한다.
-# 프레임마다 디퓨전을 돌리면 오차가 "그 순간 소리가 얼마나 복잡한가"에 흔들렸다(EER 20%). 파일 평균으로 그 흔들림을 없앤다. (EER 11%)
-XLSR_MODEL = "facebook/wav2vec2-xls-r-300m"  # 사전학습 음성 모델 (128개 언어, 약 3억 가중치). 처음 실행 때 내려받는다.
-XLSR_LAYER = 22  # 24층 중 몇 번째 층을 쓸지. 19~24층 중 22층 (층 후보는 eval을 본 비교에서 나왔다 → 발표 때 밝힌다)
-XLSR_DIM = 1024  # XLS-R 한 층의 특징 차원 = 파일 벡터 크기 = 디퓨전 입력 크기
-XLSR_FRAME_SEC = 0.02  # XLS-R 프레임 하나 = 320샘플 = 20ms (모델 구조로 정해진 값)
+WINDOW_SEC = 1.0  # 창 길이(초). 1차 실험은 1초 (짧은 음성이 많아서). 데이터셋이 바뀌면 2.0도 본다.
+WINDOW_HOP_RATIO = 0.5  # 처음 창과 끝 창은 고정하고, 그 사이를 창 길이 × 이 값만큼씩 옮기며 채운다. 0.5 = 반씩 겹침, 1.0 = 겹치지 않음
+# 창 길이를 꽉 채우지 못하는 조각은 쓰지 않는다. 유성음이 하나도 없는 창은 버린다.
+
+# 창 벡터 저장 폴더. 모든 특징을 한 번에 뽑아 두고, 학습할 때 X_FEATURES·C_FEATURES에 있는 것만 골라 쓴다.
+# 창 설정이 바뀌면 다른 폴더가 되므로, 예전 창으로 뽑은 특징을 잘못 섞어 쓸 일이 없다. (예: phonetic_features_w1s_h0.5)
+FEATURE_DIR = os.path.join(OUTPUT_DIR, f"phonetic_features_w{WINDOW_SEC:g}s_h{WINDOW_HOP_RATIO:g}")
+
+
+# ===============================
+# 6. 음성학 특징 (x = 어긋남을 찾을 곳, c = 비교 기준. 목록에서 빼면 꺼진다)
+# ===============================
+
+# x: 디퓨전이 노이즈를 섞었다가 맞히는 대상. 사람 몸이 물리적으로 만들 수 없는 값이 나오는지 보는 특징
+#   "spec"               : 스펙트로그램 요약. 창 안의 log 파워를 주파수 대역별로 평균 (A안: 창마다 벡터 하나)
+#   "vocal_tract"        : 성도 단면적. 규칙으로 고른 모음 프레임에서 LPC로 목구멍~입술 관의 단면적을 추정
+#   "formant"            : 포먼트 F1~F3와 대역폭 B1~B3 (유성음 프레임)
+#   "formant_consistency": 포먼트 간격으로 추정한 성도 길이가 창 안에서 얼마나 흔들리는지 (가설, 추가 연구)
+#   "articulation_speed" : 포먼트 궤적이 프레임마다 얼마나 빨리 바뀌는지 (가설, 추가 연구)
+#   "source"             : jitter, shimmer, HNR (성대 떨림의 미세한 흔들림). F0는 x에 넣지 않는다.
+#   ("breath" 호흡·발화 구간은 1차 실험에서 제외. 1차 시험 이후 다시 확인)
+X_FEATURES = ["spec", "vocal_tract", "formant", "formant_consistency", "articulation_speed", "source"]
+# c: 노이즈 없이 힌트로만 주는 조건. 오차는 x에서만 잰다. [] = 조건 없음
+#   "f0"      : 성대가 1초에 몇 번 떠는지 (음높이)
+#   "voicing" : 창 안에서 성대가 떠는 프레임의 비율 (유성음 여부)
+C_FEATURES = []
+
+# ----- 특징 계산 세부값 (1차 실험 기본값. 결과를 보고 다시 정한다) -----
+FRAME_STEP_SEC = 0.01  # 창 안에서 특징을 재는 프레임 간격 (10ms)
+PITCH_FLOOR_HZ = 75.0  # F0를 찾는 가장 낮은 음높이 (Praat 기본값)
+PITCH_CEILING_HZ = 600.0  # F0를 찾는 가장 높은 음높이 (Praat 기본값)
+FORMANT_COUNT = 5  # 찾을 포먼트 개수 (Praat 기본값). 이 중 F1~F3만 쓴다.
+FORMANT_MAX_HZ = 5500.0  # 포먼트를 찾는 가장 높은 주파수 (Praat 기본값)
+VOCAL_TRACT_SECTIONS = 16  # 성도를 몇 토막의 관으로 볼지 (= LPC 차수). 16kHz에서 성도 약 17cm에 맞는 값 (Blue et al.은 15토막)
+VOWEL_INTENSITY_DB = 20.0  # 모음 고르는 규칙: 유성음이면서 창 안 가장 큰 소리보다 이만큼(dB) 이내로 큰 프레임
+SPEC_N_FFT = 512  # 스펙트로그램 FFT 크기 (0~8000Hz를 257칸으로)
+SPEC_HOP = 160  # 스펙트로그램 프레임 간격 (160샘플 = 10ms)
+SPEC_BANDS = 32  # 스펙트로그램을 몇 개 주파수 대역으로 평균할지 (32 = 250Hz씩)
+LOG_EPS = 1e-10  # log(0)을 막기 위해 더하는 아주 작은 값
+PRE_EMPHASIS = 0.97  # 성도 단면적: LPC 전에 고음을 살짝 키운다. (성대 소리는 고음으로 갈수록 약해서, 그 기울기를 빼야 관 모양만 남는다)
+SPEED_OF_SOUND_CM_S = 35000.0  # 성도 길이 추정에 쓰는 소리 속도 (입안의 따뜻하고 습한 공기에서 약 350m/s)
+# jitter·shimmer를 잴 때 Praat 기본값 (성대가 한 번 떠는 주기로 인정할 범위와, 이웃 주기끼리 허용하는 차이)
+PERIOD_FLOOR_SEC = 0.0001  # 이보다 짧은 주기는 버린다.
+PERIOD_CEILING_SEC = 0.02  # 이보다 긴 주기는 버린다. (= 50Hz보다 낮은 떨림)
+MAX_PERIOD_FACTOR = 1.3  # 이웃한 두 주기의 길이가 이 배수보다 차이 나면 버린다.
+MAX_AMPLITUDE_FACTOR = 1.6  # (shimmer) 이웃한 두 주기의 크기가 이 배수보다 차이 나면 버린다.
+# 창 하나 = 프레임 값들을 평균과 표준편차로 요약한다.
 
 
 # ===============================
@@ -206,7 +247,6 @@ THRESHOLD_PERCENTILE = 90  # dev bona fide 이상 점수의 90백분위를 임�
 WEB_DIR = os.path.join(PROJECT_ROOT, "web")  # index.html이 있는 폴더
 MAX_UPLOAD_MB = 20  # 업로드 크기 상한
 MAX_AUDIO_SEC = 30.0  # 이보다 긴 음성은 앞부분만 분석한다. (GPU 메모리, 응답 시간)
-MIN_AUDIO_SEC = 1.0  # 앞뒤 무음을 뺀 말소리가 이보다 짧으면 분석하지 않는다.
 SERVER_HOST = "127.0.0.1"  # 내 컴퓨터에서만 접속 가능. "0.0.0.0"으로 열면 음성이 네트워크로 오가므로 HTTPS가 필요하다.
 SERVER_PORT = 8000  # 브라우저 주소: http://127.0.0.1:8000
 # 웹 설명(explain.py): 판정은 파일 전체 벡터 하나로 한다. 아래 구간은 "어디가 수상한지" 보여 주는 설명용이다.

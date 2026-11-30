@@ -1,17 +1,19 @@
 # ===============================
-# preprocess.py
-# 음성 파일 하나 → 앞뒤 무음 자름·크기 맞춤 → (학습 real은 증강본도) → XLS-R 22층 프레임 특징 → 프레임 평균
-# = 파일 벡터 하나(1024)로 바꿔서 저장한다. 이 벡터가 디퓨전(train.py)의 입력이다.
-# XLS-R은 학습하지 않고 숫자로 바꾸는 일만 한다.
+# preprocess.py  (phonetic 브랜치. 기준: docs/phonetic_criteria.md)
+# 음성 파일 하나 → 앞뒤 무음 자름·크기 맞춤 → (학습 real은 증강본도) → 1초 창으로 자름
+# → 창마다 음성학 특징을 재서 창 벡터로 저장한다. 이 벡터가 디퓨전(train.py)의 입력 x와 조건 c가 된다.
+# 미리 학습된 음성 모델(XLS-R 등)은 쓰지 않는다. 특징은 Praat(parselmouth)와 LPC로 직접 잰다.
 #
-# 만드는 파일 (outputs/rdm_features_xlsr_l22 폴더, 데이터·증강마다 하나. 이미 있으면 다시 만들지 않는다)
-#   <데이터>_clean.npz   : 원본 그대로             (예: 2019_train_clean.npz, libri_dev_clean.npz)
-#   <데이터>_aug.npz     : 파일마다 증강본 하나     (학습 real, AUGMENT일 때) 방 환경 또는 배속
-#   <EVAL_DATA>_room.npz : eval에 방 환경을 입힌 것 (방에서 녹음한 소리에서도 버티는지 평가)
-#   npz 안: vectors (파일 수, 1024), file_id, label, attack_id, speaker_id
+# 만드는 파일 (FEATURE_DIR 폴더, 데이터·증강마다 하나. 이미 있으면 다시 만들지 않는다)
+#   <데이터>_clean.npz : 원본 그대로         (예: 2019_train_clean.npz)
+#   <데이터>_aug.npz   : 파일마다 증강본 하나 (학습 real, AUGMENT일 때) 방 환경 또는 배속
+#   npz 안 (창 하나 = 한 줄)
+#     특징 묶음마다 배열 하나: spec, vocal_tract, formant, formant_consistency, articulation_speed, source, f0, voicing
+#     창 정보: file_id, label, attack_id, speaker_id, start_sec
+#     버린 파일: skipped_file_id, skipped_label, skipped_reason ("short" = 말소리 1초 미만, "no_voiced" = 유성음 창이 하나도 없음)
 #
-# 증강·방 환경은 파일 ID로 난수를 정한다. → 언제 돌려도 같은 파일에 같은 증강이 입혀진다.
-# load_audio, file_vector는 evaluate.py(test_samples)와 웹(explain.py)에서도 그대로 쓴다. → 학습과 판정이 똑같은 벡터를 본다.
+# 모든 특징을 한 번에 뽑아 둔다. 학습할 때 config의 X_FEATURES, C_FEATURES에 있는 것만 골라 쓴다. (다시 뽑지 않고 켜고 끈다)
+# 증강은 파일 ID로 난수를 정한다. → 언제 돌려도 같은 파일에 같은 증강이 입혀진다.
 # ===============================
 
 import os  # 파일 경로를 다룬다.
@@ -21,9 +23,10 @@ import zlib  # 파일 ID → 난수 시작값 (crc32: 같은 글자면 늘 같�
 import imageio_ffmpeg  # venv 안에 설치된 ffmpeg 실행 파일의 위치를 알려 준다.
 import librosa  # 음성 파일을 읽고, 무음을 자르고, 배속을 바꾼다.
 import numpy as np  # 숫자 배열을 계산한다.
-import torch  # XLS-R을 GPU에서 실행한다.
+import parselmouth  # Praat를 파이썬에서 쓴다. F0, 포먼트, 소리 크기, HNR, jitter, shimmer를 잰다.
+import torch  # eval 표본을 고를 때 난수를 쓴다. (지금까지와 같은 8,000개를 뽑으려고)
+from parselmouth.praat import call  # Praat 명령을 이름으로 부른다. (jitter, shimmer처럼 파이썬 함수가 따로 없는 것)
 from scipy.signal import fftconvolve  # 방 울림 입히기 (긴 소리도 빠르게 합성곱)
-from transformers import AutoFeatureExtractor, AutoModel  # Hugging Face에서 XLS-R을 불러온다.
 
 from config import *  # config.py의 모든 설정값을 가져온다.
 
@@ -193,15 +196,14 @@ def room_impulse(rt60, drr_db, rng):  # 방의 잔향 응답: "손뼉을 한 번
     return np.concatenate([[1.0], tail])  # 맨 앞 1 = 입에서 마이크로 바로 들어온 소리, 그 뒤 = 벽에 반사된 울림
 
 
-def add_room(wave, rng):  # 방 울림 → 앞뒤에 잡음만 있는 구간 → 핑크 노이즈로 전체 덮기. 값은 config 범위에서 무작위로
+def add_room(wave, rng):  # 방 울림 → 핑크 노이즈로 전체 덮기. 값은 config 범위에서 무작위로
 
     rt60, drr_db, snr_db = (rng.uniform(*r) for r in (ROOM_RT60_RANGE, ROOM_DRR_RANGE, ROOM_SNR_RANGE))
     wet = fftconvolve(wave, room_impulse(rt60, drr_db, rng))  # (FFT로 빠르게) 말소리에 방 울림을 입힌다. (끝에 RT60만큼 울림 꼬리가 붙는다)
-    pads = [np.zeros(int(rng.uniform(*ROOM_PAD_SEC_RANGE) * SAMPLE_RATE)) for _ in range(2)]  # 앞, 뒤 빈 구간 (아래에서 잡음으로 덮인다)
-    padded = np.concatenate([pads[0], wet, pads[1]])
-    noise = pink_noise(len(padded), rng) * np.sqrt(np.mean(wet ** 2)) / 10 ** (snr_db / 20)  # 말소리 크기보다 SNR dB만큼 작은 바닥 잡음
+    # 앞뒤에 "잡음만 있는 구간"은 붙이지 않는다. 앞뒤 무음이 있느냐 없느냐로 real을 판단하게 되기 때문이다.
+    noise = pink_noise(len(wet), rng) * np.sqrt(np.mean(wet ** 2)) / 10 ** (snr_db / 20)  # 말소리 크기보다 SNR dB만큼 작은 바닥 잡음
 
-    return normalize_peak(padded + noise).astype(np.float32)  # 크기를 다시 1.0으로 (실제 녹음도 load_audio에서 이렇게 맞춘다)
+    return normalize_peak(wet + noise).astype(np.float32)  # 크기를 다시 1.0으로 (실제 녹음도 load_audio에서 이렇게 맞춘다)
 
 
 def change_speed(wave, speed):  # 말 속도·목소리 높이를 함께 바꾼다. speed 1.2 = 1.2배 빠르고 약 3음 높게
@@ -226,108 +228,267 @@ def file_rng(file_id, variant):  # 파일·증강 종류마다 고정된 난수 
 
 
 # ===============================
-# 4. XLS-R: 음성 → 파일 벡터
+# 4. 창 나누기 (모든 음성을 같은 길이로 잘라 본다. 길이가 단서가 되지 않도록)
 # ===============================
 
-def load_xlsr():  # 사전학습 XLS-R과 입력 정리 도구를 불러온다. (처음 실행 때 약 1.2GB를 내려받고, 그 뒤로는 내 컴퓨터에서 읽는다)
-
-    extractor = AutoFeatureExtractor.from_pretrained(XLSR_MODEL)  # waveform을 모델 입력 형태로 바꾸는 규칙 (정규화 여부 등)
-    model = AutoModel.from_pretrained(XLSR_MODEL).to(DEVICE).eval()  # eval(): dropout을 끄고 늘 같은 출력을 내게 한다.
-
-    return extractor, model
+ALL_FEATURES = ["spec", "vocal_tract", "formant", "formant_consistency", "articulation_speed", "source",  # x 후보
+                "f0", "voicing"]  # c 후보. 저장할 때는 전부 뽑고, 학습할 때 config의 목록으로 골라 쓴다.
 
 
-def frame_features(wave, extractor, model):  # load_audio를 거친 waveform → XLSR_LAYER층 프레임 특징 (프레임 수, 1024) torch
+def window_starts(num_samples):  # 창 시작점(샘플) 목록. 처음 창과 끝 창은 고정하고, 그 사이를 WINDOW_HOP_RATIO만큼씩 채운다.
 
-    if extractor.do_normalize:  # XLS-R은 사전학습 때 파일마다 평균 0, 표준편차 1로 맞춘 소리를 봤다. 똑같이 맞춰 넣는다.
-        wave = (wave - wave.mean()) / np.sqrt(wave.var() + 1e-7)
+    win = int(WINDOW_SEC * SAMPLE_RATE)  # 창 하나의 샘플 수 (1초 = 16,000)
+    hop = int(win * WINDOW_HOP_RATIO)  # 창을 옮기는 간격 (반씩 겹치면 0.5초 = 8,000)
+    last = num_samples - win  # 끝 창의 시작점 (음성 끝에 딱 맞춘 창)
+    if last < 0:  # 창 하나도 꽉 채우지 못하면 (창 길이보다 짧은 음성)
+        return []  # 창이 없다. (꽉 차지 않은 창은 쓰지 않는다)
 
-    x = torch.from_numpy(wave.astype(np.float32))[None].to(DEVICE)  # (1, 샘플 수): 배치 1개
-    with torch.no_grad():  # 학습하지 않으므로 gradient를 계산하지 않는다. (메모리 절약)
-        out = model(x, output_hidden_states=True)  # 모든 층의 출력을 받는다.
+    starts = list(range(0, last, hop))  # 처음 창(0)부터 hop씩: 0, 0.5초, 1초, ... (끝 창 바로 앞까지)
+    starts.append(last)  # 끝 창. 짧은 음성이면 처음 창과 같을 수 있다.
 
-    # hidden_states: 0번 = Transformer에 들어가기 직전 값(CNN → 1024로 넓히기 → 위치 정보 더하기), 1~24번 = 각 Transformer 층의 출력
-    return out.hidden_states[XLSR_LAYER][0]  # (프레임 수, 1024): 22층 출력. 20ms마다 벡터 하나
-
-
-def pool(frames):  # 프레임 특징 (프레임 수, 1024) torch → 벡터 하나 (1024,) numpy. 파일 전체에도, 웹 설명용 구간에도 같은 방법을 쓴다.
-
-    return frames.mean(dim=0).float().cpu().numpy()  # 차원마다 프레임 평균 = "이 구간 전체의 성질". 시간 축이 사라진다.
-
-
-def file_vector(wave, extractor, model):  # waveform → 파일 벡터 (1024,). 학습·평가·웹이 모두 이 함수를 쓴다.
-
-    return pool(frame_features(wave, extractor, model))
+    return sorted(set(starts))  # 같은 시작점은 한 번만 (예: 정확히 1초짜리 음성은 창 하나)
 
 
 # ===============================
-# 5. 파일 목록 → 벡터 묶음 저장·불러오기
+# 5. 음성학 특징 (Praat + LPC로 직접 잰다)
 # ===============================
 
-def build_split(items, name, variant, extractor, model):  # name: 데이터 이름, variant: "clean", "aug", "room"
+def frame_tracks(wave):  # 파일 전체에서 FRAME_STEP_SEC(10ms)마다 F0·포먼트·대역폭·소리 크기·HNR을 한 번에 잰다.
+
+    sound = parselmouth.Sound(wave.astype(np.float64), sampling_frequency=SAMPLE_RATE)  # numpy 소리 → Praat 소리
+    pitch = sound.to_pitch(time_step=FRAME_STEP_SEC, pitch_floor=PITCH_FLOOR_HZ, pitch_ceiling=PITCH_CEILING_HZ)  # 음높이 추적
+    times = pitch.xs()  # 프레임 중심 시각(초). 다른 값들도 모두 이 시각에서 잰다. → 프레임이 정확히 맞는다.
+    f0 = pitch.selected_array["frequency"]  # 프레임마다 F0(Hz). 성대가 안 떠는 프레임(무성음)은 0
+
+    formant = sound.to_formant_burg(time_step=FRAME_STEP_SEC, max_number_of_formants=FORMANT_COUNT,
+                                    maximum_formant=FORMANT_MAX_HZ)  # 포먼트 추적 (Burg 방법, Praat 기본)
+    formants = np.array([[formant.get_value_at_time(n, t) for n in (1, 2, 3)] for t in times])  # (프레임, 3): F1~F3 (Hz). 못 찾으면 nan
+    bandwidths = np.array([[formant.get_bandwidth_at_time(n, t) for n in (1, 2, 3)] for t in times])  # (프레임, 3): B1~B3 (Hz)
+
+    intensity = sound.to_intensity(minimum_pitch=PITCH_FLOOR_HZ, time_step=FRAME_STEP_SEC)  # 소리 크기(dB) 추적
+    loudness = np.array([intensity.get_value(t) for t in times])  # (프레임,): 모음 고르는 규칙에 쓴다.
+
+    harmonicity = sound.to_harmonicity_cc(time_step=FRAME_STEP_SEC, minimum_pitch=PITCH_FLOOR_HZ)  # HNR 추적
+    hnr = np.array([harmonicity.get_value(t) for t in times])  # (프레임,): 떨림 소리가 잡음보다 몇 dB 큰가. 무성음은 -200
+
+    point_process = call([sound, pitch], "To PointProcess (cc)")  # 성대가 한 번씩 떤 시각들 (jitter, shimmer 계산용)
+
+    tracks = {"time": times, "f0": f0, "formants": formants, "bandwidths": bandwidths, "loudness": loudness, "hnr": hnr}
+    return sound, point_process, tracks
+
+
+def spectrogram_bands(wave):  # 파일 전체 스펙트로그램 → (프레임, SPEC_BANDS) 대역별 log 파워, 프레임 중심 시각(초)
+
+    spec = np.abs(librosa.stft(wave, n_fft=SPEC_N_FFT, hop_length=SPEC_HOP, win_length=WIN_LENGTH)) ** 2  # (257, 프레임): 파워
+    spec = spec[:-1]  # 맨 위 칸(8000Hz)을 버려 256칸으로 맞춘다. (대역으로 똑같이 나누려고)
+    bands = spec.reshape(SPEC_BANDS, -1, spec.shape[1]).mean(axis=1)  # (32, 프레임): 8칸(250Hz)씩 묶어 평균
+    times = np.arange(spec.shape[1]) * SPEC_HOP / SAMPLE_RATE  # 프레임 중심 시각 (center=True라 0초부터)
+
+    return np.log(bands + LOG_EPS).T, times  # (프레임, 32), (프레임,)
+
+
+def lpc_to_log_areas(coeffs):  # LPC 계수 → 성도 관 토막별 단면적의 log (입술 쪽을 기준 1로 둔 상대값)
+
+    a = coeffs[1:].astype(np.float64)  # 맨 앞의 1을 빼고 a1 ~ ap
+    reflection = np.zeros(len(a))  # 토막 경계마다 소리가 얼마나 되돌아오는지 (반사계수)
+    for m in range(len(a), 0, -1):  # 높은 차수부터 한 단계씩 내려가며 반사계수를 꺼낸다. (Levinson을 거꾸로)
+        k = np.clip(a[m - 1], -0.999, 0.999)  # 이번 경계의 반사계수. ±1이면 관이 막히거나 무한히 넓어져서 살짝 안쪽으로 자른다.
+        reflection[m - 1] = k
+        if m > 1:
+            a = (a[:m - 1] - k * a[m - 2::-1]) / (1 - k ** 2)  # 한 차수 낮은 LPC 계수
+
+    ratios = (1 - reflection) / (1 + reflection)  # 이웃한 두 토막의 단면적 비 (반사계수 → 단면적 비)
+
+    return np.log(np.cumprod(ratios))  # 입술 쪽부터 곱해 나가면 토막마다 상대 단면적. log로 크기 차이를 줄인다.
+
+
+def vocal_tract_areas(wave, frame_times):  # 고른 모음 프레임들 → (프레임, VOCAL_TRACT_SECTIONS) 토막별 log 단면적
+
+    half = WIN_LENGTH // 2  # 프레임 중심에서 앞뒤로 12.5ms씩 = 25ms 창
+    window = np.hamming(WIN_LENGTH)  # 창 양끝을 부드럽게 줄인다. (잘린 끝이 가짜 고음을 만들지 않도록)
+    areas = []
+    for t in frame_times:
+        center = int(round(t * SAMPLE_RATE))  # 프레임 중심 샘플
+        piece = wave[max(0, center - half): center + half]  # 25ms 조각
+        if len(piece) < WIN_LENGTH:  # 음성 끝에 걸려 25ms가 안 되면 건너뛴다.
+            continue
+        piece = np.append(piece[0], piece[1:] - PRE_EMPHASIS * piece[:-1]) * window  # 고음 살짝 키우기 → 창 씌우기
+        coeffs = librosa.lpc(piece.astype(np.float64), order=VOCAL_TRACT_SECTIONS)  # 관 토막 수만큼의 LPC
+        if np.all(np.isfinite(coeffs)):  # 계산이 실패한 조각(아주 작은 소리 등)은 건너뛴다.
+            areas.append(lpc_to_log_areas(coeffs))
+
+    return np.array(areas).reshape(-1, VOCAL_TRACT_SECTIONS)  # 하나도 없으면 (0, 16)
+
+
+def mean_std(values):  # 프레임 값들 (프레임, 차원) → [차원별 평균, 차원별 표준편차]. 창 하나를 숫자 몇 개로 요약한다.
+
+    if len(values) == 0:  # 잴 프레임이 없으면 (예: 모음 프레임이 없음)
+        return np.full(2 * values.shape[1], np.nan)  # 빈 값(nan). 학습할 때 이 특징을 켰으면 그 창은 버린다.
+
+    with np.errstate(all="ignore"):  # 한 차원이 모두 nan이면 경고가 나오는데, 결과(nan)는 그대로 둔다.
+        return np.concatenate([np.nanmean(values, axis=0), np.nanstd(values, axis=0)])
+
+
+def window_features(wave, sound, point_process, tracks, spec, spec_times, t0, t1):  # 창 하나 [t0, t1)초 → 특징 묶음 dict. 유성음이 없으면 None
+
+    in_win = (tracks["time"] >= t0) & (tracks["time"] < t1)  # 이 창에 들어가는 프레임
+    voiced = in_win & (tracks["f0"] > 0)  # 그중 성대가 떠는 프레임 (유성음)
+    if not voiced.any():  # 유성음이 하나도 없는 창은 버린다. (F0, 포먼트, jitter를 잴 수 없다)
+        return None
+
+    feats = {}
+
+    # spec: 창 안 프레임들의 대역별 log 파워 → 평균·표준편차 (32 × 2 = 64)
+    feats["spec"] = mean_std(spec[(spec_times >= t0) & (spec_times < t1)])
+
+    # formant: 유성음 프레임의 F1~F3, B1~B3 → 평균·표준편차 (6 × 2 = 12)
+    feats["formant"] = mean_std(np.hstack([tracks["formants"][voiced], tracks["bandwidths"][voiced]]))
+
+    # vocal_tract: 모음 프레임 = 유성음이면서 창 안 가장 큰 소리보다 VOWEL_INTENSITY_DB 이내 → 토막별 log 단면적 → 평균·표준편차 (16 × 2 = 32)
+    loud_enough = tracks["loudness"] >= np.nanmax(tracks["loudness"][in_win]) - VOWEL_INTENSITY_DB
+    vowel = voiced & loud_enough
+    feats["vocal_tract"] = mean_std(vocal_tract_areas(wave, tracks["time"][vowel]))
+
+    # formant_consistency: 포먼트 간격으로 성도 길이(cm) 추정 → 창 안에서 평균·흔들림 (1 × 2 = 2)
+    # 한쪽이 막힌 관(성대 쪽 막힘, 입술 쪽 열림)에서 n번째 포먼트 = (2n - 1) × 소리 속도 / (4 × 관 길이) → 관 길이를 거꾸로 구해 F1~F3 평균
+    order = np.array([1, 3, 5])  # 2n - 1 (n = 1, 2, 3)
+    lengths = (order * SPEED_OF_SOUND_CM_S / (4 * tracks["formants"][voiced])).mean(axis=1)  # 프레임마다 성도 길이(cm)
+    feats["formant_consistency"] = mean_std(lengths[:, None])
+
+    # articulation_speed: 이웃한 두 유성음 프레임 사이에 F1~F3가 1초당 몇 Hz 바뀌었나 → 평균·표준편차 (3 × 2 = 6)
+    both = voiced[:-1] & voiced[1:]  # 연이은 두 프레임이 모두 유성음인 곳만 (무성음을 건너뛰면 변화가 부풀려진다)
+    speed = np.abs(np.diff(tracks["formants"], axis=0))[both] / FRAME_STEP_SEC  # (쌍, 3) Hz/초
+    feats["articulation_speed"] = mean_std(speed)
+
+    # source: 창 구간의 jitter, shimmer와 유성음 프레임 HNR 평균 (3)
+    jitter = call(point_process, "Get jitter (local)", t0, t1, PERIOD_FLOOR_SEC, PERIOD_CEILING_SEC, MAX_PERIOD_FACTOR)
+    shimmer = call([sound, point_process], "Get shimmer (local)", t0, t1, PERIOD_FLOOR_SEC, PERIOD_CEILING_SEC,
+                   MAX_PERIOD_FACTOR, MAX_AMPLITUDE_FACTOR)
+    hnr = tracks["hnr"][voiced]
+    hnr = hnr[hnr > -200]  # -200은 Praat가 "잴 수 없음"으로 쓰는 값
+    feats["source"] = np.array([jitter, shimmer, hnr.mean() if len(hnr) else np.nan])  # 떨림 주기가 모자라면 Praat가 nan을 낸다.
+
+    # c 후보: f0 = 유성음 프레임 F0의 평균·표준편차 (2), voicing = 창 안에서 유성음 프레임 비율 (1)
+    feats["f0"] = mean_std(tracks["f0"][voiced][:, None])
+    feats["voicing"] = np.array([voiced.sum() / in_win.sum()])
+
+    return feats
+
+
+def file_windows(wave):  # 음성 하나 → [(시작 초, 특징 묶음), ...]. 유성음이 없는 창은 빠진다.
+
+    sound, point_process, tracks = frame_tracks(wave)  # 프레임 값은 파일 전체에서 한 번만 잰다. (창마다 다시 재지 않는다)
+    spec, spec_times = spectrogram_bands(wave)
+    windows = []
+    for start in window_starts(len(wave)):
+        t0, t1 = start / SAMPLE_RATE, start / SAMPLE_RATE + WINDOW_SEC  # 창 구간(초)
+        feats = window_features(wave, sound, point_process, tracks, spec, spec_times, t0, t1)
+        if feats is not None:
+            windows.append((t0, feats))
+
+    return windows
+
+
+# ===============================
+# 6. 파일 목록 → 창 벡터 묶음 저장·불러오기
+# ===============================
+
+def build_split(items, name, variant):  # name: 데이터 이름, variant: "clean" 또는 "aug"
 
     out_path = os.path.join(FEATURE_DIR, f"{name}_{variant}.npz")
     if os.path.exists(out_path):  # 이미 만들어 두었으면 다시 하지 않는다. (다시 만들려면 파일을 지운다)
         print(f"[{name}_{variant}] 이미 있음")
         return
 
-    vectors, kinds = [], []  # 파일 벡터, 증강 종류 (확인용)
+    rows = {key: [] for key in ALL_FEATURES + ["file_id", "label", "attack_id", "speaker_id", "start_sec"]}  # 창 하나 = 한 줄
+    skipped = {"skipped_file_id": [], "skipped_label": [], "skipped_reason": []}  # 분석하지 않은 파일 (결과와 함께 밝힌다)
+
     for i, item in enumerate(items):
         wave = load_audio(item["path"])  # 16kHz 모노 → 무음 파일이면 오류 → 앞뒤 무음 자르기 → 최대 진폭 1.0
         if variant == "aug":  # 방 환경 또는 배속 중 하나
-            wave, kind = augment(wave, file_rng(item["file_id"], variant))
-            kinds.append(kind)
-        elif variant == "room":  # 평가용 방 환경
-            wave = add_room(wave, file_rng(item["file_id"], variant))
-        vectors.append(file_vector(wave, extractor, model))
-        if (i + 1) % 1000 == 0:  # 진행 상황
-            print(f"  [{name}_{variant}] {i + 1}/{len(items)}")
+            wave, _ = augment(wave, file_rng(item["file_id"], variant))
 
-    vectors = np.stack(vectors).astype(np.float32)  # (파일 수, 1024)
-    np.savez(out_path, vectors=vectors,  # 벡터와 함께 파일 정보를 같은 순서로 저장한다.
-             file_id=[it["file_id"] for it in items], label=[it["label"] for it in items],
-             attack_id=[it["attack_id"] for it in items], speaker_id=[it["speaker_id"] for it in items])
-    print(f"[{name}_{variant}] 저장: {vectors.shape}, 값 범위 {vectors.min():.2f} ~ {vectors.max():.2f}"
-          + (f", 증강 {dict(zip(*np.unique(kinds, return_counts=True)))}" if kinds else ""))
+        reason = None
+        if len(wave) < MIN_AUDIO_SEC * SAMPLE_RATE:  # 말소리가 1초 미만이면 분석하지 않는다.
+            reason = "short"
+        else:
+            windows = file_windows(wave)
+            if not windows:  # 창은 있었지만 모두 유성음이 없었다.
+                reason = "no_voiced"
+        if reason:
+            skipped["skipped_file_id"].append(item["file_id"])
+            skipped["skipped_label"].append(item["label"])
+            skipped["skipped_reason"].append(reason)
+            continue
+
+        for start_sec, feats in windows:  # 창마다 한 줄씩
+            for key in ALL_FEATURES:
+                rows[key].append(feats[key])
+            for key in ["file_id", "label", "attack_id", "speaker_id"]:
+                rows[key].append(item[key])
+            rows["start_sec"].append(start_sec)
+
+        if (i + 1) % 500 == 0:  # 진행 상황
+            print(f"  [{name}_{variant}] {i + 1}/{len(items)} 파일, 창 {len(rows['start_sec'])}개")
+
+    arrays = {key: np.array(value, dtype=np.float32) if key in ALL_FEATURES + ["start_sec"] else np.array(value)
+              for key, value in rows.items()}
+    np.savez(out_path, **arrays, **{key: np.array(value) for key, value in skipped.items()})
+
+    # 확인용 출력: 창 수, 특징 묶음마다 모양·빈 값 비율·값 범위, 버린 파일
+    print(f"[{name}_{variant}] 저장: 파일 {len(set(arrays['file_id']))}개, 창 {len(arrays['start_sec'])}개")
+    for key in ALL_FEATURES:
+        values = arrays[key]
+        print(f"  {key:20s} {str(values.shape):14s} 빈 값 창 {np.isnan(values).any(axis=1).mean() * 100:5.1f}%"
+              f"  값 범위 {np.nanmin(values):9.3f} ~ {np.nanmax(values):9.3f}")
+    for reason in ["short", "no_voiced"]:
+        labels = [lab for lab, r in zip(skipped["skipped_label"], skipped["skipped_reason"]) if r == reason]
+        if labels:
+            print(f"  버린 파일({reason}): real {labels.count('bonafide')}개, fake {labels.count('spoof')}개")
 
 
-def load_split(name, variant="clean"):  # 저장한 벡터 묶음 하나를 불러온다.
+def load_split(name, variant="clean"):  # 저장한 창 벡터 묶음 하나를 불러온다.
 
     data = np.load(os.path.join(FEATURE_DIR, f"{name}_{variant}.npz"))
-    return {key: data[key] for key in data.files}  # vectors, file_id, label, attack_id, speaker_id
+    return {key: data[key] for key in data.files}
 
 
-def load_many(names, variants=("clean",)):  # 여러 데이터·증강을 이어 붙여 불러온다. source: 각 파일이 어느 묶음에서 왔는지
+def load_many(names, variants=("clean",)):  # 여러 데이터·증강을 이어 붙여 불러온다. source: 각 창이 어느 묶음에서 왔는지
 
     parts = []
     for name in names:
         for variant in variants:
             part = load_split(name, variant)
-            part["source"] = np.full(len(part["file_id"]), f"{name}_{variant}")  # 예: "libri_train_aug"
+            part["source"] = np.full(len(part["file_id"]), f"{name}_{variant}")  # 예: "2019_train_clean"
             parts.append(part)
 
     return {key: np.concatenate([p[key] for p in parts]) for key in parts[0]}  # 같은 열끼리 이어 붙인다.
 
 
+def stack_features(data, names):  # 불러온 묶음에서 고른 특징들만 옆으로 이어 붙인다. → (창 수, 차원 합)
+
+    if not names:  # 조건 c를 쓰지 않을 때 (C_FEATURES = [])
+        return np.zeros((len(data["file_id"]), 0), dtype=np.float32)
+
+    return np.hstack([data[name] for name in names]).astype(np.float32)
+
+
 # ===============================
-# 6. 실행
+# 7. 실행
 # ===============================
 
 if __name__ == "__main__":
 
     os.makedirs(FEATURE_DIR, exist_ok=True)
-    extractor, model = load_xlsr()
-    print(f"XLS-R: {XLSR_MODEL}, {XLSR_LAYER}층, 장치 {DEVICE}")
+    print(f"창 {WINDOW_SEC:g}초, 이동 {WINDOW_SEC * WINDOW_HOP_RATIO:g}초 → {FEATURE_DIR}")
 
     for name in TRAIN_DATA:  # 학습 real: 원본 (+ 증강본)
         items = select_bonafide(name)
-        build_split(items, name, "clean", extractor, model)
+        build_split(items, name, "clean")
         if AUGMENT:
-            build_split(items, name, "aug", extractor, model)
+            build_split(items, name, "aug")
     for name in DEV_DATA:  # dev real: 원본 그대로
-        build_split(select_bonafide(name), name, "clean", extractor, model)
-    eval_items = select_eval_items()  # eval 8,000개 (real + fake)
-    build_split(eval_items, EVAL_DATA, "clean", extractor, model)
+        build_split(select_bonafide(name), name, "clean")
+    build_split(select_eval_items(), EVAL_DATA, "clean")  # eval 8,000개 (real + fake)
     for name in EXTRA_EVAL:  # 최신 공격 확인용 (ASVspoof 5)
-        build_split(select_extra_eval(name), name, "clean", extractor, model)
-    build_split(eval_items, EVAL_DATA, "room", extractor, model)  # 같은 파일에 방 환경을 입힌 것 (가장 오래 걸려서 마지막에)
+        build_split(select_extra_eval(name), name, "clean")
