@@ -77,22 +77,43 @@ DATASETS = {  # 데이터 이름 → 라벨 파일, 음성 폴더, 칸 번호. �
             "1536505292",  # 자유대화, 실내, 여성, 500문장
         ],
     },
+    # AIHub 자유대화 음성(일반남여) Validation 두 묶음. fakegen/split_studio.py가 화자 단위로 나눈 목록(txt, 한 줄에 wav 경로 하나)을 읽는다.
+    #   녹음실(studio): 화자 21명 → 학습 11명, dev 3명, 평가 real 3명, fake 재료 4명
+    #   음성수집도구(tool): 실내 안드로이드, 화자 237명 → 학습 161명, dev 16명, 평가 real 30명, fake 재료 30명
+    "studio_train": {"list": os.path.join(DATASET_ROOT, "aihub_free_talk", "split_seed42_train.txt")},  # 1,100문장
+    "studio_dev": {"list": os.path.join(DATASET_ROOT, "aihub_free_talk", "split_seed42_dev.txt")},  # 300문장
+    "tool_train": {"list": os.path.join(DATASET_ROOT, "aihub_free_talk_tool", "split_seed42_train.txt")},  # 3,457문장
+    "tool_dev": {"list": os.path.join(DATASET_ROOT, "aihub_free_talk_tool", "split_seed42_dev.txt")},  # 320문장
+    # 한국어 평가셋: 평가 real 600 + fake 재료 600문장으로 직접 만든 fake 3종 × 600 (fakegen/README.md). 평가에만 쓴다.
+    # "fakes": {공격 이름: (fake 폴더, 원본 이름 뒤에 붙인 글자)}. fake 파일 = <fake 폴더>/<원본 이름><붙인 글자>.wav
+    "studio_eval": {
+        "list": os.path.join(DATASET_ROOT, "aihub_free_talk", "split_seed42_eval_real.txt"),
+        "fake_source": os.path.join(DATASET_ROOT, "aihub_free_talk", "split_seed42_fake_source.txt"),
+        "fakes": {"hifigan": ("fake_hifigan16k", "_hifigan16k"), "griffinlim": ("fake_griffinlim", "_griffinlim"), "omnivoice": ("fake_omnivoice", "_omnivoice")},
+    },
+    "tool_eval": {
+        "list": os.path.join(DATASET_ROOT, "aihub_free_talk_tool", "split_seed42_eval_real.txt"),
+        "fake_source": os.path.join(DATASET_ROOT, "aihub_free_talk_tool", "split_seed42_fake_source.txt"),
+        "fakes": {"hifigan": ("fake_hifigan16k", "_hifigan16k"), "griffinlim": ("fake_griffinlim", "_griffinlim"), "omnivoice": ("fake_omnivoice", "_omnivoice")},
+    },
 }
 
 # 모델 세 개. 아래 네 줄만 바꿔서 고른다. (학습 seed 3개 평균 EER은 docs/model_explanation.md)
 #   논문용: RUN_NAME = "rdm_xlsr_l22",          TRAIN_DATA = ["2019_train"], DEV_DATA = ["2019_dev"], AUGMENT = False  (2019 EER 11.49%)
 #   영어 시연용: RUN_NAME = "rdm_xlsr_l22_en_libri", TRAIN_DATA = ["2019_train", "libri_train"], DEV_DATA = ["2019_dev", "libri_dev"], AUGMENT = True
 #               (2019 EER 13.01%, 방 환경 23.92%, ASVspoof 5 17.24%)
-#   한국어 시연용: RUN_NAME = "rdm_xlsr_l22_ko", 아래 값. 한국어 fake가 없어서 판단은 test_samples로만 한다.
-#               (evaluate.py가 내는 2019·ASVspoof 5 지표는 "한국어 real만 배운 모델이 영어를 보면" 참고용)
-RUN_NAME = "rdm_xlsr_l22_ko"  # 결과 폴더 이름 (outputs/<RUN_NAME>/)
-TRAIN_DATA = ["kspon_train", "kspon_eval", "aihub_train"]  # 학습할 real (KsponSpeech 전부 + AIHub 화자 3명). bona fide만 쓴다.
-DEV_DATA = ["aihub_dev"]  # 조기 종료·보정·임계값용 real (학습에 안 쓴 AIHub 화자 2명, 깨끗한 그대로)
+#   (예전) 한국어 22층: RUN_NAME = "rdm_xlsr_l22_ko", XLSR_LAYER = 22, TRAIN_DATA = ["kspon_train", "kspon_eval", "aihub_train"], DEV_DATA = ["aihub_dev"]
+#               (한국어 TTS를 거의 못 잡음: 녹음실 OmniVoice EER 약 49%)
+#   한국어 시연용 (2026-12-01): 아래 값. XLS-R 2층 + 녹음실·음성수집도구 화자 추가. 평가는 한국어 평가셋만
+#               (영어 모델로 돌아갈 때는 XLSR_LAYER = 22, EVAL_DATA = "2019_eval", EXTRA_EVAL = ["5_eval"]로 되돌린다)
+RUN_NAME = "rdm_xlsr_l2_ko"  # 결과 폴더 이름 (outputs/<RUN_NAME>/)
+TRAIN_DATA = ["kspon_train", "kspon_eval", "aihub_train", "studio_train", "tool_train"]  # 학습할 real (bona fide만)
+DEV_DATA = ["aihub_dev", "studio_dev", "tool_dev"]  # 조기 종료·보정·임계값용 real (학습에 안 쓴 화자들, 깨끗한 그대로)
 AUGMENT = True  # True면 학습 real마다 증강본 하나를 더한다. (방 환경 또는 배속 중 무작위 하나)
 
-EVAL_DATA = "2019_eval"  # 최종 평가에 쓸 데이터 (여기서 처음으로 spoof를 본다)
-EVAL_LIMIT = 8000  # eval에서 무작위로 이 개수만 평가한다. 지금까지 비교에 쓴 표본과 같다. (None = 전체)
-EXTRA_EVAL = ["5_eval"]  # EVAL_DATA 말고 더 평가할 데이터. 내려받아 둔 파일 중 코덱을 거치지 않은 깨끗한 것만 쓴다. (최신 공격 확인용)
+EVAL_DATA = "tool_eval"  # 최종 평가에 쓸 데이터 (여기서 처음으로 spoof를 본다). 영어 모델: "2019_eval"
+EVAL_LIMIT = 8000  # eval에서 무작위로 이 개수만 평가한다. 지금까지 비교에 쓴 표본과 같다. (None = 전체. 한국어 평가셋은 2,400개라 전부)
+EXTRA_EVAL = ["studio_eval"]  # EVAL_DATA 말고 더 평가할 데이터. 영어 모델: ["5_eval"] (내려받은 것 중 코덱 없는 파일만)
 
 
 # ===============================
@@ -106,7 +127,6 @@ OUTPUT_DIR = os.path.join(PROJECT_ROOT, "outputs")  # 어디서 실행하든 항
 # 정답은 파일 이름으로만 적어 둔다(예: real_..., voice_preview_...는 상용 TTS). 모델·임계값은 이 폴더를 전혀 보지 않는다.
 TEST_SAMPLES_DIR = os.path.join(PROJECT_ROOT, "test_samples")
 
-FEATURE_DIR = os.path.join(OUTPUT_DIR, "rdm_features_xlsr_l22")  # 파일 벡터. 데이터·증강마다 한 번만 뽑아 두고 여러 모델이 나눠 쓴다.
 RUN_DIR = os.path.join(OUTPUT_DIR, RUN_NAME)  # 이번 모델의 결과 폴더
 CHECKPOINT_DIR = os.path.join(RUN_DIR, "checkpoints")  # 학습한 모델 (train.py)
 EVAL_DIR = os.path.join(RUN_DIR, f"evaluation_{EVAL_DATA}")  # 평가 결과 (evaluate.py)
@@ -156,7 +176,9 @@ AUGMENT_SPEEDS = [0.9, 1.1, 1.2]  # 0.9 = 약 2음 낮게, 1.1 = 약 2음 높게
 # 판정은 디퓨전의 노이즈 예측 오차로 한다.
 # 프레임마다 디퓨전을 돌리면 오차가 "그 순간 소리가 얼마나 복잡한가"에 흔들렸다(EER 20%). 파일 평균으로 그 흔들림을 없앤다. (EER 11%)
 XLSR_MODEL = "facebook/wav2vec2-xls-r-300m"  # 사전학습 음성 모델 (128개 언어, 약 3억 가중치). 처음 실행 때 내려받는다.
-XLSR_LAYER = 22  # 24층 중 몇 번째 층을 쓸지. 19~24층 중 22층 (층 후보는 eval을 본 비교에서 나왔다 → 발표 때 밝힌다)
+XLSR_LAYER = 2  # 24층 중 몇 번째 층을 쓸지. 영어 모델은 22층, 한국어 모델은 2층
+# (한국어 2층: 직접 만든 한국어 fake를 보고 고른 층이다 → 발표 때 밝힌다. 아래층일수록 말 내용보다 소리의 물리적 결을 담는다)
+FEATURE_DIR = os.path.join(OUTPUT_DIR, f"rdm_features_xlsr_l{XLSR_LAYER}")  # 파일 벡터 (층마다 폴더가 따로). 데이터·증강마다 한 번만 뽑아 두고 여러 모델이 나눠 쓴다.
 XLSR_DIM = 1024  # XLS-R 한 층의 특징 차원 = 파일 벡터 크기 = 디퓨전 입력 크기
 XLSR_FRAME_SEC = 0.02  # XLS-R 프레임 하나 = 320샘플 = 20ms (모델 구조로 정해진 값)
 

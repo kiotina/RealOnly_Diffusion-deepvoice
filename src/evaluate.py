@@ -227,7 +227,7 @@ if __name__ == "__main__":
 
         print(f"\n{eval_name} {variant} ({len(scores)}개) | EER {metrics['eer'] * 100:.2f}% | AUROC {metrics['auroc']:.4f} | "
               f"오탐률 {metrics['false_alarm_rate'] * 100:.1f}% | 탐지율 {metrics['detection_rate'] * 100:.1f}%")
-        print("  공격별 AUROC: " + " ".join(f"{a[1:]}:{m['auroc']:.2f}" for a, m in metrics["per_attack"].items()))
+        print("  공격별 AUROC: " + " ".join(f"{a}:{m['auroc']:.2f}" for a, m in metrics["per_attack"].items()))  # 예: A08:0.95, omnivoice:0.92
     print(f"\n(test_samples 전까지 {time.time() - start:.0f}초)")
 
     # ----- test_samples -----

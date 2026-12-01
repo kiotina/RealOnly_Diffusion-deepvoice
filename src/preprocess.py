@@ -1,10 +1,10 @@
 # ===============================
 # preprocess.py
-# 음성 파일 하나 → 앞뒤 무음 자름·크기 맞춤 → (학습 real은 증강본도) → XLS-R 22층 프레임 특징 → 프레임 평균
+# 음성 파일 하나 → 앞뒤 무음 자름·크기 맞춤 → (학습 real은 증강본도) → XLS-R XLSR_LAYER층 프레임 특징 → 프레임 평균
 # = 파일 벡터 하나(1024)로 바꿔서 저장한다. 이 벡터가 디퓨전(train.py)의 입력이다.
 # XLS-R은 학습하지 않고 숫자로 바꾸는 일만 한다.
 #
-# 만드는 파일 (outputs/rdm_features_xlsr_l22 폴더, 데이터·증강마다 하나. 이미 있으면 다시 만들지 않는다)
+# 만드는 파일 (outputs/rdm_features_xlsr_l<층> 폴더, 데이터·증강마다 하나. 이미 있으면 다시 만들지 않는다)
 #   <데이터>_clean.npz   : 원본 그대로             (예: 2019_train_clean.npz, libri_dev_clean.npz)
 #   <데이터>_aug.npz     : 파일마다 증강본 하나     (학습 real, AUGMENT일 때) 방 환경 또는 배속
 #   <EVAL_DATA>_room.npz : eval에 방 환경을 입힌 것 (방에서 녹음한 소리에서도 버티는지 평가)
@@ -83,8 +83,35 @@ def read_folder(data_name):  # 라벨 파일 없이 폴더 안의 음성을 모�
     return items
 
 
+def list_item(path, label, attack_id, speaker_path=None):  # wav 경로 하나 → read_protocol과 같은 모양의 파일 정보
+
+    speaker_path = speaker_path or path  # fake는 원본 경로에서 화자를 읽는다. (fake 폴더에는 화자 폴더가 없다)
+    return {"path": path, "speaker_id": os.path.basename(os.path.dirname(speaker_path)),  # AIHub: 폴더 이름 = 화자
+            "file_id": os.path.splitext(os.path.basename(path))[0], "attack_id": attack_id, "label": label}
+
+
+def read_list(data_name):  # 목록 txt(한 줄에 wav 경로 하나)로 real을 읽는다. "fakes"가 있으면 직접 만든 fake도 함께 (한국어 평가셋)
+
+    dataset = DATASETS[data_name]
+    read = lambda txt: [line.strip() for line in open(txt, encoding="utf-8") if line.strip()]  # 빈 줄은 건너뛴다.
+    items = [list_item(path, "bonafide", "-") for path in read(dataset["list"])]  # 진짜 사람 음성
+
+    for attack, (folder, suffix) in dataset.get("fakes", {}).items():  # fake 종류마다: fake 재료 문장 하나당 fake 하나
+        root = os.path.dirname(dataset["fake_source"])  # 데이터 폴더 (fake 폴더가 이 아래에 있다)
+        for source in read(dataset["fake_source"]):
+            name = os.path.splitext(os.path.basename(source))[0] + suffix + ".wav"  # 예: <원본>_hifigan16k.wav
+            items.append(list_item(os.path.join(root, folder, name), "spoof", attack, source))
+
+    print(f"[{data_name}] real {sum(it['label'] == 'bonafide' for it in items)}개, fake {sum(it['label'] == 'spoof' for it in items)}개, "
+          f"화자 {len({it['speaker_id'] for it in items})}명")
+
+    return items
+
+
 def select_bonafide(data_name):  # 해당 데이터에서 real(bonafide) 파일만 고른다. (real-only)
 
+    if "list" in DATASETS[data_name]:  # 목록 txt로 나눠 둔 데이터 (AIHub 자유대화)
+        return [item for item in read_list(data_name) if item["label"] == "bonafide"]
     if "speakers" in DATASETS[data_name]:  # 라벨 파일이 없는 폴더형 데이터 (LibriSpeech)
         return read_folder(data_name)
 
@@ -93,7 +120,7 @@ def select_bonafide(data_name):  # 해당 데이터에서 real(bonafide) 파일�
 
 def select_eval_items():  # eval 파일 목록 (real + fake). EVAL_LIMIT가 있으면 무작위로 그 개수만 고른다.
 
-    items = read_protocol(EVAL_DATA)  # bona fide + spoof 전체
+    items = read_list(EVAL_DATA) if "list" in DATASETS[EVAL_DATA] else read_protocol(EVAL_DATA)  # bona fide + spoof 전체
 
     if EVAL_LIMIT is not None:
         generator = torch.Generator().manual_seed(SEED)  # 언제 돌려도 같은 파일들이 뽑히도록 고정 (지금까지의 8,000개 표본과 같다)
@@ -103,8 +130,10 @@ def select_eval_items():  # eval 파일 목록 (real + fake). EVAL_LIMIT가 있�
     return items
 
 
-def select_extra_eval(name):  # EXTRA_EVAL 데이터: 라벨 파일 중 실제로 내려받아 둔, 코덱 없는 파일만
+def select_extra_eval(name):  # EXTRA_EVAL 데이터: 라벨 파일 중 실제로 내려받아 둔, 코덱 없는 파일만 (한국어 평가셋은 목록 그대로)
 
+    if "list" in DATASETS[name]:
+        return read_list(name)
     have = set(os.listdir(DATASETS[name]["audio_dir"]))  # 폴더에 있는 파일 이름 (일부만 내려받았으므로)
     items = [it for it in read_protocol(name) if it["codec"] == "-" and os.path.basename(it["path"]) in have]
     print(f"[{name}] 코덱 없는 파일 {len(items)}개 (real {sum(it['label'] == 'bonafide' for it in items)})")
@@ -247,7 +276,7 @@ def frame_features(wave, extractor, model):  # load_audio를 거친 waveform →
         out = model(x, output_hidden_states=True)  # 모든 층의 출력을 받는다.
 
     # hidden_states: 0번 = Transformer에 들어가기 직전 값(CNN → 1024로 넓히기 → 위치 정보 더하기), 1~24번 = 각 Transformer 층의 출력
-    return out.hidden_states[XLSR_LAYER][0]  # (프레임 수, 1024): 22층 출력. 20ms마다 벡터 하나
+    return out.hidden_states[XLSR_LAYER][0]  # (프레임 수, 1024): XLSR_LAYER층 출력. 20ms마다 벡터 하나
 
 
 def pool(frames):  # 프레임 특징 (프레임 수, 1024) torch → 벡터 하나 (1024,) numpy. 파일 전체에도, 웹 설명용 구간에도 같은 방법을 쓴다.
