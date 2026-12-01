@@ -320,6 +320,18 @@ def build_split(items, name, variant, extractor, model):  # name: 데이터 이�
           + (f", 증강 {dict(zip(*np.unique(kinds, return_counts=True)))}" if kinds else ""))
 
 
+def item_seconds(items, variant="clean"):  # 파일마다 모델이 실제로 본 길이(초): 무음 자른 뒤, room이면 방 환경까지 입힌 뒤 (길이 보정용)
+
+    seconds = []
+    for item in items:
+        wave = load_audio(item["path"])
+        if variant == "room":  # build_split과 같은 난수 → 같은 길이 (앞뒤 잡음 구간이 붙는다)
+            wave = add_room(wave, file_rng(item["file_id"], variant))
+        seconds.append(len(wave) / SAMPLE_RATE)
+
+    return np.array(seconds)
+
+
 def load_split(name, variant="clean"):  # 저장한 벡터 묶음 하나를 불러온다.
 
     data = np.load(os.path.join(FEATURE_DIR, f"{name}_{variant}.npz"))

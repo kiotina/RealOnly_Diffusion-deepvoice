@@ -72,11 +72,31 @@ AIHub 자유대화 음성(일반남여) Validation. `split_studio.py`로 화자 
 - 600개에 약 20분 (RTX 3070 Ti, fp16). 가중치 라이선스 CC-BY-NC (비상업).
 - 실행: `<OmniVoice venv>\Scripts\python fakegen/tts_omnivoice.py --root <데이터 폴더>` (먼저 `--limit 3`으로 시험)
 
+### ④ GPT-SoVITS 목소리 복제 — `tts_gptsovits.py` (시험용 평가셋용, 2026-12-01 준비)
+
+| 항목 | 내용 |
+|---|---|
+| 모델 | GPT-SoVITS v2Pro (RVC-Boss/GPT-SoVITS, MIT). 자기회귀 GPT(텍스트 → 말소리 토큰) + VITS 디코더(토큰 → 파형). 출력 32kHz |
+| 설정 | 기본값 그대로 (top_k 15, top_p 1, temperature 1), seed 42, 문장 나누기 cut5, 언어 ko |
+| 입력 | 참고 음성 1개(3~10초) + 그 대본 + 합성할 문장 |
+| 환경 | 전용 venv `H:\Workspace\Dataset\GPT-SoVITS\.venv` (Python 3.11, torch 2.7.1+cu128), 모델 `GPT_SoVITS/pretrained_models` (Hugging Face lj1995/GPT-SoVITS) |
+
+- 이 컴퓨터에는 C++ 컴파일러가 없어서 빌드가 필요한 패키지를 대신함 (`requirements-ko.txt` = 원래 목록에서 `pyopenjtalk`(일본어), `jieba_fast`(중국어), `--no-binary=opencc` 뺀 것)
+  - `jieba_fast` → `jieba`(순수 파이썬)를 가리키는 연결 파일 (venv site-packages/jieba_fast). GPT-SoVITS가 한국어에서도 중국어 모듈을 불러오기 때문
+  - `eunjeon` → `python-mecab-ko`(같은 MeCab-ko, Windows 빌드 파일 있음)를 쓰는 연결 파일 (venv site-packages/eunjeon). 한국어 발음 변환 g2pk2가 형태소 분석에 씀
+  - `resampy` 추가 설치
+- 실행: `cd H:\Workspace\Dataset\GPT-SoVITS` 후 `.\.venv\Scripts\python <프로젝트>\fakegen\tts_gptsovits.py --ref <wav> --ref_text "<대본>" --texts <txt> --out <폴더>`
+- **시험용 평가셋** (`test_samples/ko_test/gptsovits`, 2026-12-01): 음성수집도구 Training 새 화자 15명(여 6, 남 9) × 10문장 = 150개. 설계 동결 뒤 한 번만 평가함
+  - 재료: `prepare_ko_test.py`가 화자마다 참고 음성(fake 재료 목록 밖 4~8초, 이름순 첫 번째)과 대본, 합성할 10문장(원본 라벨 문장, 잡음·군말 표시 제거)을 만듦 → `aihub_free_talk_tool_train	ts_jobs\jobs.json` (합성 i번 = sources[i] 원본 문장)
+  - 같은 스크립트가 시험 real 20명 × 10 = 200개를 `test_samples/ko_test/real`로 복사함
+- 시연용으로 내 목소리(real_csm_261124, "안녕하세요. 파랑딥보이스 팀입니다.")를 참고해 2문장을 만듦 → `test_samples/myvoice_gsv/` (시험용 평가셋 아님)
+
 ## 4. 그 밖의 파일
 
 | 파일 | 내용 |
 |---|---|
-| `split_studio.py` | 화자 단위 분할 (`studio` / `tool`) |
+| `split_studio.py` | 화자 단위 분할 (`studio` / `tool` / `tool_test` = 시험용) |
+| `prepare_ko_test.py` | 시험 real 복사 + 시험용 TTS 재료(참고 음성·문장) 만들기 |
 | `make_listening_test.py` | 원본 vs HiFi-GAN 블라인드 청취 10쌍 (최대 진폭 0.9로 맞춤, 정답은 `answer_key.txt`) |
 
 ## 5. 알려진 한계

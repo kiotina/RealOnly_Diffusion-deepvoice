@@ -84,6 +84,7 @@ DATASETS = {  # 데이터 이름 → 라벨 파일, 음성 폴더, 칸 번호. �
     "studio_dev": {"list": os.path.join(DATASET_ROOT, "aihub_free_talk", "split_seed42_dev.txt")},  # 300문장
     "tool_train": {"list": os.path.join(DATASET_ROOT, "aihub_free_talk_tool", "split_seed42_train.txt")},  # 3,457문장
     "tool_dev": {"list": os.path.join(DATASET_ROOT, "aihub_free_talk_tool", "split_seed42_dev.txt")},  # 320문장
+    "tool_test_dev": {"list": os.path.join(DATASET_ROOT, "aihub_free_talk_tool_train", "split_seed42_dev.txt")},  # 음성수집도구 Training 새 화자 13명, 260문장 (판정선만 다시 정하려고 dev에 더함)
     # 한국어 평가셋: 평가 real 600 + fake 재료 600문장으로 직접 만든 fake 3종 × 600 (fakegen/README.md). 평가에만 쓴다.
     # "fakes": {공격 이름: (fake 폴더, 원본 이름 뒤에 붙인 글자)}. fake 파일 = <fake 폴더>/<원본 이름><붙인 글자>.wav
     "studio_eval": {
@@ -108,7 +109,7 @@ DATASETS = {  # 데이터 이름 → 라벨 파일, 음성 폴더, 칸 번호. �
 #               (영어 모델로 돌아갈 때는 XLSR_LAYER = 22, EVAL_DATA = "2019_eval", EXTRA_EVAL = ["5_eval"]로 되돌린다)
 RUN_NAME = "rdm_xlsr_l2_ko"  # 결과 폴더 이름 (outputs/<RUN_NAME>/)
 TRAIN_DATA = ["kspon_train", "kspon_eval", "aihub_train", "studio_train", "tool_train"]  # 학습할 real (bona fide만)
-DEV_DATA = ["aihub_dev", "studio_dev", "tool_dev"]  # 조기 종료·보정·임계값용 real (학습에 안 쓴 화자들, 깨끗한 그대로)
+DEV_DATA = ["aihub_dev", "studio_dev", "tool_dev", "tool_test_dev"]  # 조기 종료·보정·임계값용 real (학습에 안 쓴 화자들, 깨끗한 그대로)
 AUGMENT = True  # True면 학습 real마다 증강본 하나를 더한다. (방 환경 또는 배속 중 무작위 하나)
 
 EVAL_DATA = "tool_eval"  # 최종 평가에 쓸 데이터 (여기서 처음으로 spoof를 본다). 영어 모델: "2019_eval"
@@ -126,6 +127,9 @@ OUTPUT_DIR = os.path.join(PROJECT_ROOT, "outputs")  # 어디서 실행하든 항
 # test_samples 폴더: 라벨 파일 없이 모아 둔 음성 (최신 TTS, 내 목소리, 전화 코덱 예시 등). evaluate.py가 끝에 파일마다 점수와 판정을 낸다.
 # 정답은 파일 이름으로만 적어 둔다(예: real_..., voice_preview_...는 상용 TTS). 모델·임계값은 이 폴더를 전혀 보지 않는다.
 TEST_SAMPLES_DIR = os.path.join(PROJECT_ROOT, "test_samples")
+# 시험용 평가셋: test_samples/<TEST_SET>/real/ (진짜) 와 test_samples/<TEST_SET>/<생성기 이름>/ (가짜). 폴더 이름이 곧 정답이다.
+# 설계에 한 번도 쓰지 않은 새 화자·새 생성기로 만들고, 대표 성능은 여기서 한 번만 잰다. (evaluate.py가 생성기별 EER을 낸다)
+TEST_SET = "ko_test"
 
 RUN_DIR = os.path.join(OUTPUT_DIR, RUN_NAME)  # 이번 모델의 결과 폴더
 CHECKPOINT_DIR = os.path.join(RUN_DIR, "checkpoints")  # 학습한 모델 (train.py)
@@ -217,7 +221,14 @@ VAL_SEED = 1234  # 검증용 t와 노이즈를 뽑는 전용 난수 시작값 (�
 SCORE_TIMESTEPS = [50, 100, 200]
 NOISE_COUNT = 16  # 점수를 낼 때 t마다 고정 노이즈 16개로 시험을 보고 평균한다. (벡터 하나라 싸다)
 
-THRESHOLD_PERCENTILE = 90  # dev bona fide 이상 점수의 90백분위를 임계값으로 쓴다. = real 10%까지는 fake로 의심해도 감수한다.
+# 길이 보정: 파일 벡터는 모든 프레임의 평균이라, 짧은 파일일수록 적은 프레임을 평균해서 real이라도 이상 점수가 높게 나온다.
+# (한국어 real에서 길이와 점수의 순위 상관 −0.5 ~ −0.8) 그래서 dev real로 "이 길이의 real은 보통 이 점수"라는 직선
+# 점수 ≈ a·log(초) + b 를 맞추고, 이상 점수 = 원래 점수 − 직선 값으로 쓴다. = "같은 길이의 real보다 얼마나 튀나". real만으로 정한다.
+# 한국어 모델에서 음성수집도구 HiFi-GAN EER 29.2 → 23.8%, Griffin-Lim 20.7 → 14.3% (2026-12-01, 한국어 fake를 보고 고른 방법 → 발표 때 밝힌다)
+LENGTH_CORRECTION = True  # 영어 모델의 지난 결과(2019 EER 11.49% 등)는 False일 때 값이다.
+
+THRESHOLD_PERCENTILE = 80  # dev bona fide 이상 점수의 80백분위를 임계값으로 쓴다. = dev real 20%까지는 fake로 의심해도 감수한다.
+# (2026-12-01 한국어 모델: 90 → 80. 90에서는 새 화자 real 오탐이 2%뿐일 만큼 선이 보수적이라 탐지율이 낮았다. 개발용 fake 탐지율을 보고 내렸다 → 발표 때 밝힌다. 영어 모델의 지난 결과는 90일 때 값)
 # 처음엔 관례대로 95(오탐 5%)였다. "fake를 놓치는 것이 real을 한 번 더 의심하는 것보다 나쁘다"는 사용 목적으로 90으로 바꿨다. (2026-11-25, eval 탐지율을 본 뒤라 발표 때 밝힌다)
 
 

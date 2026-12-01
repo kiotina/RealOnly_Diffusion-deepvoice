@@ -37,8 +37,8 @@ import numpy as np  # 계산
 import torch  # 모델 실행
 
 from config import *  # config.py의 모든 설정값
-from evaluate import load_rdm, make_fixed_noises, measure_errors  # 점수 계산 (평가와 똑같이)
-from preprocess import frame_features, load_audio, load_many, load_xlsr, normalize_peak, pool, select_bonafide, trim_silence  # 음성 읽기·XLS-R 특징 (학습과 똑같이)
+from evaluate import correct_length, load_rdm, make_fixed_noises, measure_errors  # 점수 계산·길이 보정 (평가와 똑같이)
+from preprocess import frame_features, item_seconds, load_audio, load_many, load_xlsr, normalize_peak, pool, select_bonafide, select_eval_items, trim_silence  # 음성 읽기·XLS-R 특징 (학습과 똑같이)
 from train import standardize  # 표준화
 
 EXPLAIN_DIR = os.path.join(RUN_DIR, "explain")
@@ -120,12 +120,14 @@ def build_reference():
     dev = load_many(DEV_DATA)
     dev_z = to_z(measure_errors(model, standardize(dev["vectors"], mean, std), noises), calibration)  # (dev 수, 3)
     dev_scores = dev_z.mean(axis=1)
+    items = [it for name in DEV_DATA for it in select_bonafide(name)]  # dev 파일 목록 (load_many와 같은 순서). 아래 구간 기준값에도 쓴다.
+    dev_scores = correct_length(dev_scores, item_seconds(items), calibration)  # 길이 보정 (evaluate.py와 같은 직선. 없으면 그대로)
 
     # ----- eval fake 파일: 화면 비교용으로만 (학습·임계값에는 쓰지 않는다) -----
     ev = load_many([EVAL_DATA])
     fake = ev["label"] == "spoof"
     fake_z = to_z(measure_errors(model, standardize(ev["vectors"][fake], mean, std), noises), calibration)
-    fake_scores = fake_z.mean(axis=1)
+    fake_scores = correct_length(fake_z.mean(axis=1), item_seconds([it for it in select_eval_items() if it["label"] == "spoof"]), calibration)
 
     # ----- 이상 점수 분포 그림: real과 fake를 같은 막대 구간으로 -----
     lo, hi = np.percentile(np.concatenate([dev_scores, fake_scores]), [0.5, 99.5])  # 아주 드문 끝값은 양 끝 막대에 모은다.
@@ -147,7 +149,6 @@ def build_reference():
         return np.round(points[picked], 2).tolist()
 
     # ----- dev real 일부의 구간 오차 → 구간 기준값 -----
-    items = [it for name in DEV_DATA for it in select_bonafide(name)]
     picked = rng.choice(len(items), size=min(EXPLAIN_REF_FILES, len(items)), replace=False)  # dev 데이터(2019·LibriSpeech)가 섞이도록 무작위
     window_errors, file_index = [], []
     for k, i in enumerate(picked):
@@ -325,7 +326,7 @@ class Explainer:  # 서버를 켤 때 한 번 만들고, 요청마다 analyze_wa
         frames = frame_features(wave, self.extractor, self.xlsr)  # (T, 1024)
         file_x = standardize(pool(frames)[None], self.mean, self.std)  # (1, 1024)
         file_z = to_z(measure_errors(self.model, file_x, self.noises), self.calibration)[0]  # (3,)
-        score = float(file_z.mean())
+        score = float(correct_length(file_z.mean(), quality["duration"], self.calibration))  # 길이 보정 (분석한 길이 기준)
         threshold = self.calibration["threshold"]
 
         # ----- 근거: 분포 거리 (웹, 판정에 쓰지 않음) -----

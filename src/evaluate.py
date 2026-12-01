@@ -5,6 +5,7 @@
 # 점수 내는 법 (파일 하나)
 #   파일 벡터(표준화) x0 → t = 50, 100, 200마다 고정 노이즈 16개를 섞어 x_t → RDM이 노이즈 예측
 #   → t마다 (예측 − 정답)²의 평균 = 오차 3개 → dev real 기준 t별 z 3개 → 평균 = 이상 점수 (클수록 real답지 않다)
+#   (LENGTH_CORRECTION) → 이상 점수 − "그 길이의 보통 dev real 점수" (dev real로 맞춘 직선 a·log(초) + b)
 # 판정: 이상 점수 > dev real 이상 점수의 90백분위(THRESHOLD_PERCENTILE) → spoof
 #
 # 읽는 파일: outputs/rdm_features_xlsr_l22/ 의 dev·eval 벡터 (preprocess.py), checkpoints/best.pt (train.py)
@@ -13,6 +14,7 @@
 #   metrics_<데이터>_<clean|room>.json, predictions_..., score_hist_... (EVAL_DATA clean·room, EXTRA_EVAL clean)
 #                    : 깨끗한 eval, 방 환경을 입힌 eval, ASVspoof 5 각각의 지표·파일별 판정·점수 분포
 #   test_samples.csv : test_samples 파일마다 점수와 판정
+#   metrics_<TEST_SET>.json : 시험용 평가셋(test_samples/ko_test/real, /<생성기>)의 생성기별 EER·AUROC·탐지율, real 오탐률
 # ===============================
 
 import csv  # 결과 표를 쓴다.
@@ -28,7 +30,7 @@ import torch  # 모델 실행
 from sklearn.metrics import roc_auc_score, roc_curve  # AUROC, ROC 곡선(EER 계산용)
 
 from config import *  # config.py의 모든 설정값을 가져온다.
-from preprocess import file_vector, load_audio, load_many, load_xlsr  # 음성 읽기와 파일 벡터 (학습 때와 똑같이)
+from preprocess import file_vector, item_seconds, load_audio, load_many, load_xlsr, select_bonafide, select_eval_items, select_extra_eval  # 음성 읽기와 파일 벡터 (학습 때와 똑같이), 길이
 from train import RDM, forward_diffusion, standardize  # 모델, 노이즈 섞기, 표준화 (학습 때와 똑같이)
 
 
@@ -44,7 +46,8 @@ def load_rdm():  # best.pt → (모델, 표준화 평균, 표준편차)
     model = RDM().to(DEVICE)
     model.load_state_dict(checkpoint["model"])
     model.eval()  # Dropout을 끈다. (늘 같은 점수가 나오도록)
-    print(f"RDM: {checkpoint['train_data']} (증강 {checkpoint['augment']}), step {checkpoint['step']}, dev real 손실 {checkpoint['val_loss']:.4f}")
+    print(f"RDM: {checkpoint.get('train_data', '?')} (증강 {checkpoint.get('augment', '?')}), "  # 예전 체크포인트(논문 모델)에는 학습 정보가 없다.
+          f"step {checkpoint.get('step', checkpoint.get('epoch'))}, dev real 손실 {checkpoint['val_loss']:.4f}")
 
     return model, checkpoint["mean"], checkpoint["std"]
 
@@ -85,6 +88,21 @@ def file_scores(errors, calibration):  # (N, t 수) → (N,): t별 z의 평균 =
     z = (errors - np.array(calibration["mean"])) / np.array(calibration["std"])
 
     return z.mean(axis=1)
+
+
+def fit_length(scores, seconds):  # dev real: 점수 ≈ a·log(초) + b 직선 (최소제곱). 짧을수록 점수가 높은 정도를 잰다.
+
+    a, b = np.polyfit(np.log(seconds), scores, 1)
+    return [float(a), float(b)]
+
+
+def correct_length(scores, seconds, calibration):  # 이상 점수 − 그 길이의 보통 real 점수. 보정값이 없으면 (LENGTH_CORRECTION = False) 그대로
+
+    if "length_fit" not in calibration:
+        return scores
+    a, b = calibration["length_fit"]
+
+    return scores - (a * np.log(seconds) + b)
 
 
 # ===============================
@@ -149,6 +167,7 @@ def score_test_samples(model, mean, std, noises, calibration, out_path):  # 폴�
             continue
         x0 = standardize(file_vector(wave, extractor, xlsr)[None], mean, std)  # (1, 1024)
         score = float(file_scores(measure_errors(model, x0, noises), calibration)[0])
+        score = float(correct_length(score, len(wave) / SAMPLE_RATE, calibration))  # 길이 보정 (load_audio로 무음을 자른 뒤 길이)
         rows.append({"file": name, "seconds": round(len(wave) / SAMPLE_RATE, 1), "score": round(score, 3),
                      "pred": "spoof" if score > calibration["threshold"] else "bonafide"})
 
@@ -159,7 +178,36 @@ def score_test_samples(model, mean, std, noises, calibration, out_path):  # 폴�
 
     print(f"\ntest_samples {len(rows)}개 (임계값 {calibration['threshold']:.3f})")
     for row in rows:
-        print(f"  {row['file'][-50:]:50s} {row['seconds']:5.1f}초 | 점수 {row['score']:7.3f} → {row['pred']}")
+        if not row["file"].startswith(TEST_SET + os.sep):  # 시험용 평가셋은 파일이 많아서 아래에 요약만 낸다.
+            print(f"  {row['file'][-50:]:50s} {row['seconds']:5.1f}초 | 점수 {row['score']:7.3f} → {row['pred']}")
+
+    return rows
+
+
+def summarize_test_set(rows, threshold, out_path):  # 시험용 평가셋(test_samples/<TEST_SET>/): 폴더 이름(real / 생성기)으로 생성기별 지표
+
+    groups = {}  # 폴더 이름 → 점수 목록
+    for row in rows:
+        parts = row["file"].split(os.sep)  # 예: ["ko_test", "gptsovits", "xxx.wav"]
+        if len(parts) >= 3 and parts[0] == TEST_SET:
+            groups.setdefault(parts[1], []).append(row["score"])
+    if "real" not in groups:  # 시험용 평가셋이 아직 없으면 건너뛴다.
+        return
+
+    real = np.array(groups.pop("real"))
+    results = {"threshold": threshold, "num_real": len(real), "false_alarm_rate": float((real > threshold).mean()), "generators": {}}
+    print(f"\n{TEST_SET}: real {len(real)}개, 오탐률 {results['false_alarm_rate'] * 100:.1f}%")
+    for name, fake in sorted(groups.items()):  # 생성기마다: real 전체 vs 그 생성기의 fake
+        fake = np.array(fake)
+        labels = np.r_[np.zeros(len(real)), np.ones(len(fake))]  # real=0, fake=1
+        scores = np.r_[real, fake]
+        results["generators"][name] = {"num_fake": len(fake), "eer": compute_eer(labels, scores),
+                                       "auroc": float(roc_auc_score(labels, scores)), "detection_rate": float((fake > threshold).mean())}
+        m = results["generators"][name]
+        print(f"  {name:12s} fake {len(fake):4d}개 | EER {m['eer'] * 100:5.2f}% | AUROC {m['auroc']:.3f} | 탐지율 {m['detection_rate'] * 100:5.1f}%")
+
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2, ensure_ascii=False)
 
 
 # ===============================
@@ -205,6 +253,12 @@ if __name__ == "__main__":
     dev_errors = measure_errors(model, standardize(dev["vectors"], mean, std), noises)  # (dev 수, 3)
     calibration = calibrate(dev_errors)
     dev_scores = file_scores(dev_errors, calibration)
+    if LENGTH_CORRECTION:  # dev real로 길이 직선을 맞추고, 점수에서 뺀다. (임계값도 보정한 점수로)
+        dev_seconds = np.concatenate([item_seconds(select_bonafide(name)) for name in DEV_DATA])  # load_many와 같은 순서
+        calibration["length_fit"] = fit_length(dev_scores, dev_seconds)
+        dev_scores = correct_length(dev_scores, dev_seconds, calibration)
+        a, b = calibration["length_fit"]
+        print(f"길이 보정: 점수 ≈ {a:.3f}·log(초) + {b:.3f}  (1.5초 {a * np.log(1.5) + b:.2f}, 3초 {a * np.log(3) + b:.2f}, 6초 {a * np.log(6) + b:.2f})")
     calibration["threshold"] = float(np.percentile(dev_scores, THRESHOLD_PERCENTILE))  # dev real 전체의 90백분위
     with open(os.path.join(EVAL_DIR, "calibration.json"), "w", encoding="utf-8") as f:
         json.dump(calibration, f, indent=2)
@@ -218,6 +272,9 @@ if __name__ == "__main__":
     for eval_name, variant in eval_sets:
         data = load_many([eval_name], (variant,))
         scores = file_scores(measure_errors(model, standardize(data["vectors"], mean, std), noises), calibration)
+        if LENGTH_CORRECTION:  # 평가 파일도 같은 직선으로 (preprocess와 같은 파일 목록·순서)
+            items = select_eval_items() if eval_name == EVAL_DATA else select_extra_eval(eval_name)
+            scores = correct_length(scores, item_seconds(items, variant), calibration)
         metrics = compute_metrics(data["label"], data["attack_id"], scores, calibration["threshold"])
         with open(os.path.join(EVAL_DIR, f"metrics_{eval_name}_{variant}.json"), "w", encoding="utf-8") as f:
             json.dump(metrics, f, indent=2, ensure_ascii=False)
@@ -231,5 +288,7 @@ if __name__ == "__main__":
     print(f"\n(test_samples 전까지 {time.time() - start:.0f}초)")
 
     # ----- test_samples -----
-    score_test_samples(model, mean, std, noises, calibration, os.path.join(EVAL_DIR, "test_samples.csv"))
+    rows = score_test_samples(model, mean, std, noises, calibration, os.path.join(EVAL_DIR, "test_samples.csv"))
+    if rows:  # 시험용 평가셋 (test_samples/<TEST_SET>/가 있을 때만)
+        summarize_test_set(rows, calibration["threshold"], os.path.join(EVAL_DIR, f"metrics_{TEST_SET}.json"))
     print(f"\n끝: 전체 {time.time() - start:.0f}초")
