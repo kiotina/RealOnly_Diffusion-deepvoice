@@ -10,6 +10,7 @@
 # 프로젝트 .venv가 아니라 OmniVoice 전용 venv에서 실행한다. (torch 2.8.0 + cu128이 필요해서)
 #   <omnivoice venv>\Scripts\python fakegen/tts_omnivoice.py --limit 3     ← 먼저 3개로 시험
 #   <omnivoice venv>\Scripts\python fakegen/tts_omnivoice.py               ← 600개 전부
+#   ... fakegen/tts_omnivoice.py --root H:\Workspace\Datasetihub_free_talk_tool  ← 음성수집도구
 #
 # 주의: 모델 가중치는 비상업 라이선스(CC-BY-NC). 연구용 평가에만 쓰고, 만든 음성은 밖으로 내보내지 않는다.
 # ===============================
@@ -18,6 +19,7 @@ import argparse  # 명령줄 인자
 import inspect  # generate()가 언어 인자를 받는지 확인
 import json  # 라벨 읽기
 import os  # 경로
+import re  # 라벨의 잡음 표시 지우기
 import time  # 걸린 시간
 
 os.environ.setdefault("HF_HOME", r"H:\Workspace\hf_cache")  # 모델을 C가 아니라 H 드라이브에 받는다. (import 전에 정해야 한다)
@@ -32,9 +34,7 @@ from omnivoice import OmniVoice  # TTS 모델
 # 1. 설정
 # ===============================
 
-ROOT = r"H:\Workspace\Dataset\aihub_free_talk"  # 스튜디오 데이터 폴더
-LIST = os.path.join(ROOT, "split_seed42_fake_source.txt")  # fake 재료 600문장 (원본 경로)
-OUT = os.path.join(ROOT, "fake_omnivoice")  # 저장 폴더
+ROOT = r"H:\Workspace\Dataset\aihub_free_talk"  # 데이터 폴더 (기본 = 녹음실. --root로 바꾼다)
 REF_SEC = (4.0, 8.0)  # 참고 음성 길이 범위 (README 권장 3~10초)
 OUT_SR = 16000  # 우리 파이프라인은 16kHz
 MODEL_SR = 24000  # OmniVoice 출력 샘플레이트
@@ -51,7 +51,10 @@ def label_of(wav_path):  # 원본 wav 경로 → 라벨 json (문장, 녹음 길
     with open(os.path.join(ROOT, "라벨", speaker, name), encoding="utf-8") as f:
         info = json.load(f)["발화정보"]
 
-    return info["stt"], float(info["recrdTime"])
+    text = re.sub(r"\((NO|SN|SP):", "", info["stt"]).replace(")", "")  # 잡음 표시 "(NO:)", "(SN:말)"을 지우고 말만 남긴다. (음성수집도구 라벨에 있음)
+    text = " ".join(text.replace("*", "").split())  # 알아듣기 어려운 곳 표시 *와 겹친 띄어쓰기 정리
+
+    return text, float(info["recrdTime"])
 
 
 def pick_reference(speaker, used):  # 그 화자 녹음 중 평가 목록에 없는 4~8초짜리, 이름순 첫 번째
@@ -75,8 +78,12 @@ def pick_reference(speaker, used):  # 그 화자 녹음 중 평가 목록에 없
 if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
+    parser.add_argument("--root", default=ROOT, help="데이터 폴더 (split_seed42_fake_source.txt가 있는 곳)")
     parser.add_argument("--limit", type=int, default=None, help="앞에서부터 이 개수만 (시험용)")
     args = parser.parse_args()
+    ROOT = args.root  # label_of, pick_reference가 이 폴더를 본다.
+    LIST = os.path.join(ROOT, "split_seed42_fake_source.txt")  # fake 재료 문장 (원본 경로)
+    OUT = os.path.join(ROOT, "fake_omnivoice")  # 저장 폴더
 
     with open(LIST, encoding="utf-8") as f:
         targets = [line.strip() for line in f if line.strip()][: args.limit]
