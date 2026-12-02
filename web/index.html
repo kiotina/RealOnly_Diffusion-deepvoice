@@ -292,22 +292,21 @@
       <!-- 구간별 이상도 -->
       <section class="card">
         <div class="card-head">
-          <h3>구간별 이상도: 어느 부분이 낯선가</h3>
-          <label class="toggle"><input type="checkbox" id="overlay-toggle" checked>Mel 위에 색 표시</label>
+          <h3>구간별 이상도</h3>
+          <label class="toggle"><input type="checkbox" id="overlay-toggle" checked>빨간색 표시</label>
         </div>
         <audio id="player" controls></audio>
         <div class="viewer">
-          <canvas id="viewer" height="360"></canvas>
+          <canvas id="viewer"></canvas>
           <div id="tooltip" class="tooltip"></div>
         </div>
         <div class="legend">
-          <span><i style="background:rgba(220,38,38,.55)"></i>보통 진짜 음성보다 낯섦</span>
-          <span><i style="background:rgba(37,99,235,.5)"></i>보통 진짜 음성보다 덜 낯섦</span>
-          <span><i style="background:rgba(220,38,38,.14);border:1px solid rgba(220,38,38,.35)"></i>구간 기준을 넘은 2초 구간</span>
+          <span><i style="background:linear-gradient(90deg, rgba(220,38,38,.15), rgba(220,38,38,.7))"></i>보통 진짜 음성보다 낯선 부분 (진할수록 더 낯섦)</span>
+          <span><i style="background:rgba(220,38,38,.85);height:4px;vertical-align:3px"></i>구간 기준을 넘은 2초 구간</span>
         </div>
         <div class="explain">
-          <p>음성을 2초씩(1초 간격) 잘라 같은 검사를 반복한 결과입니다. 선이 0보다 위에 있으면 그 부분이 보통 진짜 음성보다 낯설다는 뜻입니다. 판정은 구간이 아니라 파일 전체로 합니다.</p>
-          <p>아래 회색 그림(Mel)은 위치를 찾기 쉽게 깔아 둔 배경이며 모델 입력이 아닙니다. 그림을 클릭하면 그 위치부터 재생합니다.</p>
+          <p>음성을 2초씩(1초 간격) 잘라 같은 검사를 반복하고, 보통 진짜 음성보다 낯선 부분을 스펙트로그램 위에 빨간색으로 칠했습니다. 빨간색이 진할수록 더 낯선 부분이고, 위쪽 빨간 막대는 2초 구간 기준을 넘은 곳입니다. 판정은 구간이 아니라 파일 전체로 합니다.</p>
+          <p>회색 그림(Mel 스펙트로그램)은 위치를 찾기 쉽게 깔아 둔 배경이며 모델 입력이 아닙니다. 그림을 클릭하면 그 위치부터 재생합니다.</p>
         </div>
       </section>
 
@@ -409,7 +408,7 @@ const FONT = () => getComputedStyle(document.body).fontFamily;
 const state = {
   result: null, blob: null, fileName: null,
   overlay: true, hover: null,
-  curve: null, range: null, mel: null, overlayImg: null,
+  curve: null, mel: null, overlayImg: null,
   audioUrl: null, info: null, maxSec: 30, maxMb: 20,
 };
 
@@ -623,22 +622,17 @@ function prepareCurve(r) {  // 프레임별 이상도 = t 세 개의 z 평균 (�
   const f = r.frames, rows = f.z_t, N = f.num_frames;
   const mean = Array.from({ length: N }, (_, i) => rows.reduce((a, row) => a + row[i], 0) / rows.length);
   const c = smooth(mean, f.covered, 5);  // 100ms
-  const vals = c.filter((v) => v !== null);
-  const lo = Math.min(-2, ...vals), hi = Math.max(3, ...vals);
-  state.curve = c;
-  state.range = [clamp(lo, -12, 0) - 0.3, clamp(hi, 0, 40) + 0.5];
+  state.curve = c;  // 마우스를 올렸을 때 보여 줄 값
   state.overlayImg = buildOverlay(c);
 }
 
-function buildOverlay(curve) {  // 프레임마다 색 한 칸 (N × 1 그림을 Mel 위에 늘려 붙인다)
+function buildOverlay(curve) {  // 프레임마다 빨간색 한 칸 (N × 1 그림을 스펙트로그램 위에 늘려 붙인다). 보통 진짜 음성보다 낯선 곳(z > 0)만 칠한다.
   const cv = document.createElement("canvas");
   cv.width = curve.length; cv.height = 1;
   const ctx = cv.getContext("2d"), img = ctx.createImageData(curve.length, 1);
   curve.forEach((z, i) => {
-    let c = [0, 0, 0], a = 0;
-    if (z !== null && z > 1) { c = [220, 38, 38]; a = clamp((z - 1) / 3, 0, 1) * 0.6; }
-    else if (z !== null && z < -1) { c = [37, 99, 235]; a = clamp((-z - 1) / 3, 0, 1) * 0.5; }
-    img.data.set([c[0], c[1], c[2], Math.round(a * 255)], i * 4);
+    const a = z !== null && z > 0 ? clamp(z / 4, 0, 1) * 0.7 : 0;  // z = 4 이상이면 가장 진하게
+    img.data.set([220, 38, 38, Math.round(a * 255)], i * 4);
   });
   ctx.putImageData(img, 0, 0);
   return cv;
@@ -809,68 +803,52 @@ function drawScatter(ctx, W, H, r) {
   ctx.fillText(`약하게 흐렸을 때 되돌리지 못한 정도 (t=${ts[0]}, z) →`, R, base + 22);
 }
 
-// --- 구간별 이상도 ---
-function timelineLayout(W, H, showMel) {
-  const L = 58, R = W - 14, top = 8, axisH = 24, gap = 14;
-  const curveH = showMel ? Math.round((H - top - axisH - gap) * 0.42) : H - top - axisH;
-  const melTop = top + curveH + gap;
-  return { L, R, pw: R - L, top, curveH, melTop, melH: H - axisH - melTop, axisY: H - axisH, showMel };
+// --- 구간별 이상도: 스펙트로그램 위에 낯선 부분만 빨간색으로 ---
+const VIEW_H = 250;  // 화면의 구간별 이상도 그림 높이
+
+function timelineLayout(W, H) {
+  const L = 58, R = W - 14, top = 14, axisH = 24;  // top: 위쪽 빨간 막대(구간 기준을 넘은 곳) 자리
+  return { L, R, pw: R - L, melTop: top, melH: H - axisH - top, axisY: H - axisH };
 }
 
 function drawTimeline(ctx, W, H, o) {
-  const r = o.r, lay = timelineLayout(W, H, o.showMel), { L, R, pw, top, curveH } = lay;
+  const r = o.r, lay = timelineLayout(W, H), { L, R, pw, melTop, melH } = lay;
   const tmax = r.duration, xOf = (t) => L + clamp(t / tmax, 0, 1) * pw;
-  const f = r.frames, curve = state.curve, [lo, hi] = state.range;
-  const yOf = (v) => top + curveH - (clamp(v, lo, hi) - lo) / (hi - lo) * curveH;
-  const tOf = (i) => f.offset_sec + i * f.frame_sec;
+  const f = r.frames, d = r.display;
   ctx.font = "11px " + FONT();
 
-  ctx.fillStyle = "#fafafb"; ctx.fillRect(L, top, pw, curveH);
-  ctx.fillStyle = "rgba(220,38,38,.10)";
-  for (const [a, b] of r.flagged_intervals) ctx.fillRect(xOf(a), top, xOf(b) - xOf(a), curveH);
-
-  const y0 = yOf(0);
-  ctx.strokeStyle = "#d4d7dd"; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(L, Math.round(y0) + 0.5); ctx.lineTo(R, Math.round(y0) + 0.5); ctx.stroke();
-
-  const path = new Path2D(), area = new Path2D();
-  let started = false, lastX = 0;
-  curve.forEach((v, i) => {
-    if (v === null) { if (started) { area.lineTo(lastX, y0); started = false; } return; }
-    const x = xOf(tOf(i)), y = yOf(v);
-    if (!started) { path.moveTo(x, y); area.moveTo(x, y0); area.lineTo(x, y); started = true; }
-    else { path.lineTo(x, y); area.lineTo(x, y); }
-    lastX = x;
-  });
-  if (started) area.lineTo(lastX, y0);
-  ctx.save(); ctx.beginPath(); ctx.rect(L, top, pw, y0 - top); ctx.clip(); ctx.fillStyle = "rgba(220,38,38,.22)"; ctx.fill(area); ctx.restore();
-  ctx.save(); ctx.beginPath(); ctx.rect(L, y0, pw, top + curveH - y0); ctx.clip(); ctx.fillStyle = "rgba(37,99,235,.20)"; ctx.fill(area); ctx.restore();
-  ctx.strokeStyle = "#374151"; ctx.lineWidth = 1.1; ctx.stroke(path);
-
-  ctx.fillStyle = C.muted; ctx.textAlign = "right"; ctx.textBaseline = "middle";
-  ctx.fillText("0", L - 8, y0);
-  ctx.fillText(fmt(hi, 0), L - 8, top + 6);
-  ctx.save(); ctx.translate(14, top + curveH / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = "center"; ctx.fillText("이상도", 0, 0); ctx.restore();
-
-  if (lay.showMel && state.mel) {
-    const { melTop, melH } = lay, d = r.display, M = d.mel_db[0].length;
-    ctx.save(); ctx.beginPath(); ctx.rect(L, melTop, pw, melH); ctx.clip();
+  // 배경: 스펙트로그램 (보고서에서 Mel을 빼면 회색 띠)
+  ctx.save(); ctx.beginPath(); ctx.rect(L, melTop, pw, melH); ctx.clip();
+  if (o.showMel && state.mel) {
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(state.mel, xOf(0) - (d.frame_sec / 2) / tmax * pw, melTop, M * d.frame_sec / tmax * pw, melH);
-    if (o.overlay) ctx.drawImage(state.overlayImg, xOf(f.offset_sec) - (f.frame_sec / 2) / tmax * pw, melTop, f.num_frames * f.frame_sec / tmax * pw, melH);
-    ctx.restore();
-    ctx.fillStyle = "rgba(220,38,38,.85)";
-    for (const [a, b] of r.flagged_intervals) ctx.fillRect(xOf(a), melTop - 6, xOf(b) - xOf(a), 3);
-    ctx.fillStyle = C.muted; ctx.textAlign = "right";
+    ctx.drawImage(state.mel, xOf(0) - (d.frame_sec / 2) / tmax * pw, melTop, d.mel_db[0].length * d.frame_sec / tmax * pw, melH);
+  } else {
+    ctx.fillStyle = "#f3f4f6"; ctx.fillRect(L, melTop, pw, melH);
+  }
+  if (o.overlay) {  // 낯선 부분 빨간색
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(state.overlayImg, xOf(f.offset_sec) - (f.frame_sec / 2) / tmax * pw, melTop, f.num_frames * f.frame_sec / tmax * pw, melH);
+  }
+  ctx.restore();
+
+  // 구간 기준을 넘은 2초 구간: 위쪽 빨간 막대
+  ctx.fillStyle = "rgba(220,38,38,.85)";
+  for (const [a, b] of r.flagged_intervals) ctx.fillRect(xOf(a), melTop - 8, xOf(b) - xOf(a), 4);
+
+  // 세로축: 주파수 (스펙트로그램이 있을 때만)
+  ctx.fillStyle = C.muted; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  if (o.showMel) {
     const hz = d.mel_hz;
     for (const target of [500, 1000, 2000, 4000]) {
       const b = hz.findIndex((v) => v >= target);
       if (b < 0) continue;
       ctx.fillText(target >= 1000 ? `${target / 1000}k` : String(target), L - 8, melTop + melH - (b + 0.5) / hz.length * melH);
     }
-    ctx.save(); ctx.translate(14, melTop + melH / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = "center"; ctx.fillText("Mel (배경)", 0, 0); ctx.restore();
   }
+  ctx.save(); ctx.translate(14, melTop + melH / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = "center";
+  ctx.fillText(o.showMel ? "Mel (Hz)" : "이상도", 0, 0); ctx.restore();
 
+  // 시간축
   const step = niceStep(tmax, Math.max(4, Math.floor(pw / 70)));
   ctx.textBaseline = "top"; ctx.fillStyle = C.muted;
   for (let t = 0; t <= tmax + 1e-6; t += step) {
@@ -881,9 +859,10 @@ function drawTimeline(ctx, W, H, o) {
   }
   ctx.textAlign = "right"; ctx.fillText("초", L - 8, lay.axisY + 6);
 
-  const bottom = lay.showMel ? lay.melTop + lay.melH : top + curveH;
-  if (o.playhead !== null && o.playhead !== undefined) { ctx.fillStyle = C.ink; ctx.fillRect(Math.round(xOf(o.playhead)) - 1, top, 2, bottom - top); }
-  if (o.hoverX !== null && o.hoverX !== undefined) { ctx.fillStyle = "rgba(67,56,202,.55)"; ctx.fillRect(Math.round(o.hoverX), top, 1, bottom - top); }
+  // 재생 위치, 마우스 위치
+  const bottom = melTop + melH;
+  if (o.playhead !== null && o.playhead !== undefined) { ctx.fillStyle = "#fff"; ctx.fillRect(Math.round(xOf(o.playhead)) - 1, melTop, 2, bottom - melTop); }
+  if (o.hoverX !== null && o.hoverX !== undefined) { ctx.fillStyle = "rgba(255,255,255,.7)"; ctx.fillRect(Math.round(o.hoverX), melTop, 1, bottom - melTop); }
 }
 
 function drawAll() {
@@ -892,7 +871,7 @@ function drawAll() {
   let c = prepareCanvas($("hist-chart"), 250); drawHist(c.ctx, c.W, c.H, r);
   c = prepareCanvas($("scatter-chart"), 360); drawScatter(c.ctx, c.W, c.H, r);
   const player = $("player");
-  c = prepareCanvas($("viewer"), 360);
+  c = prepareCanvas($("viewer"), VIEW_H);
   drawTimeline(c.ctx, c.W, c.H, {
     r, overlay: state.overlay, showMel: true,
     playhead: player.src && (player.currentTime > 0 || !player.paused) ? player.currentTime - (r.trim_offset || 0) : null,  // 재생은 원래 녹음, 그림은 앞 무음을 잘라 낸 분석 시간
@@ -907,9 +886,9 @@ const viewer = $("viewer"), tooltip = $("tooltip");
 viewer.addEventListener("mousemove", (e) => {
   const r = state.result;
   if (!r) return;
-  const rect = viewer.getBoundingClientRect(), lay = timelineLayout(rect.width, 360, true);
+  const rect = viewer.getBoundingClientRect(), lay = timelineLayout(rect.width, VIEW_H);
   const x = e.clientX - rect.left, y = e.clientY - rect.top, t = (x - lay.L) / lay.pw * r.duration;
-  if (t < 0 || t > r.duration || y > lay.melTop + lay.melH) { hideHover(); return; }
+  if (t < 0 || t > r.duration || y < lay.melTop - 10 || y > lay.melTop + lay.melH) { hideHover(); return; }
   const f = r.frames, i = clamp(Math.round((t - f.offset_sec) / f.frame_sec), 0, f.num_frames - 1);
   const z = state.curve[i];
   const covering = r.segments.filter((s) => t >= s.start && t < s.end).map((s) => s.score);
@@ -923,7 +902,7 @@ function hideHover() { tooltip.style.display = "none"; if (state.hover !== null)
 viewer.addEventListener("click", (e) => {
   const r = state.result, player = $("player");
   if (!r || !player.src) return;
-  const rect = viewer.getBoundingClientRect(), lay = timelineLayout(rect.width, 360, true);
+  const rect = viewer.getBoundingClientRect(), lay = timelineLayout(rect.width, VIEW_H);
   const t = (e.clientX - rect.left - lay.L) / lay.pw * r.duration;
   if (t < 0 || t > r.duration) return;
   player.currentTime = t + (r.trim_offset || 0);  // 분석 시간 → 원래 녹음 시간
@@ -944,7 +923,7 @@ function clearAll(silent = false) {
   const p = $("player");
   p.pause(); p.removeAttribute("src"); p.load();
   if (state.audioUrl) URL.revokeObjectURL(state.audioUrl);
-  Object.assign(state, { result: null, blob: null, fileName: null, audioUrl: null, curve: null, range: null, mel: null, overlayImg: null, hover: null });
+  Object.assign(state, { result: null, blob: null, fileName: null, audioUrl: null, curve: null, mel: null, overlayImg: null, hover: null });
   $("result").hidden = true;
   ["summary", "notes", "record", "hist-legend", "scatter-legend"].forEach((id) => { $(id).innerHTML = ""; });
   showFileName(null);
@@ -1021,7 +1000,7 @@ async function buildReport() {
 
   const histImg = chartImage(680, 250, (c, w, h) => drawHist(c, w, h, r));
   const scatterImg = chartImage(680, 360, (c, w, h) => drawScatter(c, w, h, r));
-  const timeImg = chartImage(680, opt.mel ? 330 : 190, (c, w, h) => drawTimeline(c, w, h, { r, overlay: true, showMel: opt.mel, playhead: null, hoverX: null }));
+  const timeImg = chartImage(680, opt.mel ? 260 : 110, (c, w, h) => drawTimeline(c, w, h, { r, overlay: true, showMel: opt.mel, playhead: null, hoverX: null }));
 
   const included = [opt.name && "파일 이름", opt.hash && "파일 지문(SHA-256)", opt.mel && "Mel 그림"].filter(Boolean);
   const topSegs = [...r.segments].sort((a, b) => b.score - a.score).slice(0, 3);
@@ -1075,7 +1054,7 @@ async function buildReport() {
   <section>
     <h2><span>5</span>구간별 이상도</h2>
     <img src="${timeImg}" alt="시간에 따른 이상도">
-    <p class="cap">음성을 2초씩(1초 간격) 잘라 같은 검사를 반복한 값을 시간 축에 겹쳐 그렸습니다. 빨강: 보통 진짜 음성보다 낯섦, 파랑: 덜 낯섦, 붉은 띠: 구간 기준(${fmt(r.segment_threshold)})을 넘은 2초 구간.${opt.mel ? " 아래 Mel 그림은 위치를 찾기 위한 배경이며 모델 입력이 아닙니다." : ""}</p>
+    <p class="cap">음성을 2초씩(1초 간격) 잘라 같은 검사를 반복하고, 그 결과를 시간 축에 빨간색으로 표시했습니다. 빨간색: 보통 진짜 음성보다 낯선 부분(진할수록 더 낯섦), 위쪽 빨간 막대: 구간 기준(${fmt(r.segment_threshold)})을 넘은 2초 구간.${opt.mel ? " 회색 그림(Mel 스펙트로그램)은 위치를 찾기 위한 배경이며 모델 입력이 아닙니다." : " Mel 그림은 넣지 않아 회색 띠 위에 표시했습니다."}</p>
     <table>
       <tr><th>순위</th><th>구간</th><th class="n">구간 점수</th><th>구간 기준</th></tr>
       ${topSegs.map((s, i) => `<tr><td>${i + 1}</td><td>${fmt(s.start, 1)}–${fmt(s.end, 1)}초</td><td class="n">${fmt(s.score)}</td><td class="${s.flagged ? "hit" : "ok"}">${s.flagged ? "넘음" : "이하"}</td></tr>`).join("")}
@@ -1171,7 +1150,7 @@ function makeDemo() {
   const bump = (t, a, b) => (t > a && t < b ? Math.sin(Math.PI * (t - a) / (b - a)) : 0);
   const zt = [0, 1, 2].map((j) => Array.from({ length: N }, (_, i) => {
     const t = i * fs;
-    return r2(gauss() * 0.5 + 0.6 + [3.6, 3.2, 2.6][j] * bump(t, 1.6, 4.2));
+    return r2(gauss() * 0.5 + [3.6, 3.2, 2.6][j] * bump(t, 1.6, 4.2));
   }));
   const starts = [];  // explain.py window_starts와 같은 규칙: 2초 구간, 1초 간격, 끝에 맞춘 구간 하나 더
   for (let s = 0; s + 100 <= N; s += 50) starts.push(s);
