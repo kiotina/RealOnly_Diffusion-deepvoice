@@ -234,7 +234,7 @@
     <ul class="pills">
       <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12l5 5L20 7"/></svg>서버에 저장하지 않음</li>
       <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12l5 5L20 7"/></svg>파일 이름은 보내지 않음</li>
-      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12l5 5L20 7"/></svg>외부 서비스로 전송 없음</li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12l5 5L20 7"/></svg>외부에 저장하지 않음</li>
     </ul>
     <div id="file-name" class="file-name" hidden></div>
     <div id="status" class="status" role="status"></div>
@@ -364,21 +364,21 @@
   <div class="dlg-body">
     <dl>
       <dt>처리하는 정보</dt>
-      <dd>올린 음성 파일의 내용과 확장자. 파일 이름은 서버로 보내지 않습니다. 서버는 접속 기록(IP 주소, 요청 주소)을 남기지 않습니다.</dd>
+      <dd>올린 음성 파일의 내용과 확장자. 파일 이름은 서버로 보내지 않습니다. 분석 서버는 접속 기록(IP 주소, 요청 주소)을 남기지 않습니다. (전송 구간의 Cloudflare 접속 정보는 아래 '제3자 제공·전송 경유' 참고)</dd>
       <dt>목적</dt>
       <dd>딥보이스(합성 음성) 여부 판별과 판별 근거 제공. 화자를 식별하거나 모델 학습에 쓰지 않습니다.</dd>
       <dt>처리 방식</dt>
       <dd>음성은 분석 서버의 메모리에서만 처리하고 디스크에 저장하지 않습니다. 일부 m4a·mp4 파일처럼 메모리에서 바로 읽을 수 없는 경우에만 디코딩 중에 임시 파일을 만들고 읽자마자 삭제하며, 이 사실은 결과와 보고서에 표시됩니다.</dd>
       <dt>보관 기간</dt>
       <dd>서버: 보관하지 않음(응답 직후 파기). 브라우저: 결과는 이 탭의 메모리에만 있으며, '결과 지우기'를 누르거나 탭을 닫으면 사라집니다. 쿠키와 브라우저 저장소는 쓰지 않습니다.</dd>
-      <dt>제3자 제공·외부 전송</dt>
-      <dd>없음. 이 화면은 외부 글꼴·스크립트·분석 도구를 불러오지 않으며, 보안 설정으로 분석 서버 외의 곳에는 연결할 수 없습니다.</dd>
+      <dt>제3자 제공·전송 경유</dt>
+      <dd>올린 음성과 분석 결과를 다른 회사나 기관에 제공하지 않습니다. 다만 분석 서버를 인터넷에 연결하기 위해 Cloudflare, Inc.(미국)의 연결 서비스를 거칩니다. 음성은 암호화되어 전달되며, Cloudflare 안에서는 전달을 위해 메모리에서만 잠시 처리되고 저장되지 않습니다. Cloudflare는 서비스 운영과 보안을 위해 접속 정보(IP 주소, 접속 시각 등)를 처리하며, 이 정보는 미국 등 국외에서 처리·보관될 수 있습니다. 이 화면은 외부 글꼴·스크립트·분석 도구를 불러오지 않습니다.</dd>
       <dt>보고서</dt>
       <dd>요청할 때 이 브라우저 안에서 만들어집니다. 파일 이름, 파일 지문, Mel 그림은 기본값으로 빠져 있으며 직접 선택할 때만 들어갑니다. 내려받은 보고서는 직접 관리하고, 필요 없어지면 삭제해 주세요.</dd>
       <dt>이용자의 권리</dt>
-      <dd>동의하지 않을 수 있으며, 동의하지 않으면 서비스를 이용할 수 없습니다. 서버에 남는 정보가 없으므로 별도의 열람·삭제 요청 절차는 필요하지 않습니다.</dd>
+      <dd>동의하지 않을 수 있으며, 동의하지 않으면 서비스를 이용할 수 없습니다. 분석 서버에 남는 정보가 없으므로 별도의 열람·삭제 요청 절차는 필요하지 않습니다.</dd>
     </dl>
-    <div class="note">음성은 특정 개인을 알아볼 수 있는 정보입니다. 이 서비스를 외부에 공개하려면 HTTPS 적용, 접근 통제, 기관의 개인정보 처리방침 검토가 필요합니다.</div>
+    <div class="note">음성은 특정 개인을 알아볼 수 있는 정보입니다. 이 서비스는 Cloudflare를 통해 외부에 공개되어 있으므로, 정식 운영 전에 접근 통제와 기관의 개인정보 처리방침 검토가 필요합니다.</div>
   </div>
   <div class="dlg-foot" id="consent-foot">
     <label><input type="checkbox" id="consent-process"><span><b>[필수]</b> 위 내용을 확인했으며, 올린 음성을 딥보이스 탐지에만 쓰고 분석 직후 파기하는 데 동의합니다.</span></label>
@@ -619,7 +619,7 @@ function renderRecord(r) {
     `<span>서버 저장 <b>${p.stored ? "있음" : "안 함"}</b></span>`,
     `<span>파일 이름 전송 <b>${p.filename_received ? "있음" : "안 함"}</b></span>`,
     `<span>임시 파일 <b>${p.temp_file_used ? "사용 후 즉시 삭제" : "사용 안 함"}</b></span>`,
-    `<span>접속 기록 <b>${p.access_log ? "있음" : "남기지 않음"}</b></span>`,
+    `<span>분석 서버 접속 기록 <b>${p.access_log ? "있음" : "남기지 않음"}</b></span>`,
     `<span>결과 위치 <b>이 브라우저 탭 메모리</b></span>`,
   ].join("");
 }
@@ -1117,8 +1117,9 @@ async function buildReport() {
       <tr><td>원본 음성</td><td>서버 메모리에서만 처리, 저장 안 함, 응답 직후 파기</td></tr>
       <tr><td>임시 파일</td><td>${p.temp_file_used ? "디코딩에 사용 후 즉시 삭제" : "사용 안 함"}</td></tr>
       <tr><td>파일 이름</td><td>서버로 보내지 않음</td></tr>
-      <tr><td>접속 기록</td><td>${p.access_log ? "있음" : "남기지 않음"}</td></tr>
-      <tr><td>처리 위치</td><td>${esc(p.processing_location || "-")} (외부 서비스 전송 없음)</td></tr>
+      <tr><td>접속 기록</td><td>분석 서버: ${p.access_log ? "있음" : "남기지 않음"} (Cloudflare 접속 정보는 아래 전송 경유 참고)</td></tr>
+      <tr><td>처리 위치</td><td>${esc(p.processing_location || "-")} (Cloudflare 경유, 음성 저장 없음)</td></tr>
+      <tr><td>전송 경유</td><td>Cloudflare, Inc.(미국). 음성은 암호화되어 전달되고 저장되지 않음. 접속 정보(IP 주소, 접속 시각 등)는 Cloudflare가 처리하며 국외에서 보관될 수 있음</td></tr>
       <tr><td>보고서 포함 항목</td><td>${included.length ? esc(included.join(", ")) : "개인을 알아볼 수 있는 항목 없음 (점수와 설명만)"}</td></tr>
     </table>
     <p class="cap">이 보고서 파일은 작성자가 직접 관리해야 하며, 필요 없어지면 삭제하세요.</p>
