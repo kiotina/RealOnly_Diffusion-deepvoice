@@ -237,6 +237,18 @@ THRESHOLD_PERCENTILE = 80  # dev bona fide 이상 점수의 80백분위를 임�
 # ===============================
 
 WEB_DIR = os.path.join(PROJECT_ROOT, "web")  # index.html이 있는 폴더
+
+# 웹에 올릴 모델. 사용자가 화면에서 음성의 언어를 고르면 그 모델로 분석한다. (언어를 자동으로 알아내지는 않는다)
+# 각 모델의 기준값(explain/reference.json)은 config 위쪽 모델 값을 그 모델로 맞추고 python src/explain.py 로 미리 만들어 둔다.
+#   label: 화면에 보일 이름, run_name: outputs/ 아래 폴더, layer: 학습한 XLS-R 층 (체크포인트와 다르면 멈춘다)
+#   eval_data: 판정선(calibration.json)이 있는 평가 폴더 이름, dev_data: 판정선을 정한 dev real (화면 설명용)
+#   threshold_percentile: 그 모델의 판정선이 dev real 몇 백분위인지 (화면 설명용. 실제 판정선 값은 calibration.json에 있다)
+WEB_MODELS = {  # 첫 번째가 화면에서 처음 골라져 있는 모델
+    "ko": {"label": "한국어", "run_name": "rdm_xlsr_l2_ko", "layer": 2, "eval_data": "tool_eval",
+           "dev_data": ["aihub_dev", "studio_dev", "tool_dev", "tool_test_dev"], "threshold_percentile": 80},
+    "en": {"label": "영어", "run_name": "rdm_xlsr_l22_en_libri", "layer": 22, "eval_data": "2019_eval",
+           "dev_data": ["2019_dev", "libri_dev"], "threshold_percentile": 90},
+}
 MAX_UPLOAD_MB = 20  # 업로드 크기 상한
 MAX_AUDIO_SEC = 30.0  # 이보다 긴 음성은 앞부분만 분석한다. (GPU 메모리, 응답 시간)
 MIN_AUDIO_SEC = 1.0  # 앞뒤 무음을 뺀 말소리가 이보다 짧으면 분석하지 않는다.

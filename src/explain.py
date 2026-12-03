@@ -20,7 +20,8 @@
 #
 # 사용법
 #   python src/explain.py              기준값을 만든다. (best.pt가 바뀔 때마다 한 번, 약 2~3분)
-#   python src/explain.py 음성파일경로    파일 하나를 분석해 요약을 출력한다. (웹 없이 확인용)
+#   python src/explain.py 음성파일경로 [ko|en]   파일 하나를 고른 언어 모델(config WEB_MODELS)로 분석해 요약을 출력한다. (웹 없이 확인용)
+#   기준값 만들기는 config 위쪽 모델 값(RUN_NAME 등)을 따르고, 분석(Explainer)은 WEB_MODELS에서 고른 모델을 따른다.
 #
 # 읽는 파일: outputs/<RUN_NAME>/checkpoints/best.pt, evaluation_<EVAL_DATA>/calibration.json (evaluate.py),
 #           outputs/rdm_features_xlsr_l22/ 의 DEV_DATA·EVAL_DATA 벡터 (preprocess.py)
@@ -254,21 +255,27 @@ def make_summary(r):  # 숫자로부터 규칙에 따라 문장을 만든다. (�
     return lines
 
 
-class Explainer:  # 서버를 켤 때 한 번 만들고, 요청마다 analyze_wave()를 부른다.
+class Explainer:  # 서버를 켤 때 모델(언어)마다 하나씩 만들고, 요청마다 고른 모델의 analyze_wave()를 부른다.
 
-    def __init__(self):
+    def __init__(self, key, extractor=None, xlsr=None):  # key: config WEB_MODELS의 이름 ("ko", "en")
+        # extractor, xlsr: 이미 불러 둔 XLS-R. 모델이 여러 개여도 XLS-R(약 1.2GB)은 하나를 같이 쓴다. 없으면 여기서 불러온다.
 
-        if not os.path.exists(REFERENCE_PATH):
-            raise FileNotFoundError(f"기준값 파일이 없습니다: {REFERENCE_PATH}\n먼저 python src/explain.py 를 실행하세요.")
-        self.reference = json.load(open(REFERENCE_PATH, encoding="utf-8"))
-        self.calibration = json.load(open(os.path.join(EVAL_DIR, "calibration.json"), encoding="utf-8"))
-        self.model, self.mean, self.std = load_rdm()
-        self.checkpoint = torch.load(os.path.join(RUN_DIR, "checkpoints", "best.pt"), weights_only=False)
+        self.key, self.spec = key, WEB_MODELS[key]
+        run_dir = os.path.join(OUTPUT_DIR, self.spec["run_name"])  # 이 모델의 결과 폴더 (config의 RUN_DIR가 아니라 고른 모델의 것)
+        reference_path = os.path.join(run_dir, "explain", "reference.json")
+        if not os.path.exists(reference_path):
+            raise FileNotFoundError(f"기준값 파일이 없습니다: {reference_path}\n먼저 config를 이 모델로 맞추고 python src/explain.py 를 실행하세요.")
+        self.reference = json.load(open(reference_path, encoding="utf-8"))
+        self.calibration = json.load(open(os.path.join(run_dir, f"evaluation_{self.spec['eval_data']}", "calibration.json"), encoding="utf-8"))
+        self.model, self.mean, self.std = load_rdm(os.path.join(run_dir, "checkpoints"), self.spec["layer"])  # 층이 다르면 여기서 멈춘다.
+        self.checkpoint = torch.load(os.path.join(run_dir, "checkpoints", "best.pt"), weights_only=False)
         self.noises = make_fixed_noises()
-        self.extractor, self.xlsr = load_xlsr()
+        if extractor is None:
+            extractor, xlsr = load_xlsr()
+        self.extractor, self.xlsr = extractor, xlsr
 
         meta = self.reference.get("meta", {})  # 기준값을 만든 뒤 모델·임계값·형식이 바뀌었으면 점수가 조용히 틀어진다. 그래서 멈춘다.
-        if (meta.get("version") != REFERENCE_VERSION or meta.get("run_name") != RUN_NAME or meta.get("checkpoint_step") != self.checkpoint["step"]
+        if (meta.get("version") != REFERENCE_VERSION or meta.get("run_name") != self.spec["run_name"] or meta.get("checkpoint_step") != self.checkpoint["step"]
                 or abs(meta.get("threshold", float("nan")) - self.calibration["threshold"]) > 1e-9
                 or self.reference["distance"]["timesteps"] != DIST_TIMESTEPS):
             raise RuntimeError("기준값 파일이 지금 모델·설정과 다릅니다. python src/explain.py 를 다시 실행하세요.")
@@ -282,17 +289,19 @@ class Explainer:  # 서버를 켤 때 한 번 만들고, 요청마다 analyze_wa
     def model_card(self):  # 화면과 보고서에 적을 모델 정보
 
         return {
-            "run_name": RUN_NAME,
+            "key": self.key,  # 화면에서 고른 값 ("ko", "en")
+            "label": self.spec["label"],  # 화면에 보일 언어 이름
+            "run_name": self.spec["run_name"],
             "feature_type": "xlsr",
-            "feature": f"XLS-R 300M {XLSR_LAYER}층 특징의 파일 평균 벡터({XLSR_DIM}차원)",
+            "feature": f"XLS-R 300M {self.spec['layer']}층 특징의 파일 평균 벡터({XLSR_DIM}차원)",
             "network": f"MLP 디퓨전(DDPM, 잔차 블록 {BLOCKS}개)",
             "checkpoint_step": f"step {self.checkpoint['step']}",  # 학습 step 수 (best.pt를 저장한 시점)
-            "train_data": " + ".join(TRAIN_DATA) + (" (방 환경·배속 증강)" if AUGMENT else ""),
-            "dev_data": " + ".join(DEV_DATA),
+            "train_data": " + ".join(self.checkpoint["train_data"]) + (" (방 환경·배속 증강)" if self.checkpoint["augment"] else ""),  # 학습 때 체크포인트에 적어 둔 값
+            "dev_data": " + ".join(self.spec["dev_data"]),
             "eval_data": self.reference["meta"]["eval_data"],
             "score_timesteps": SCORE_TIMESTEPS,
             "dist_timesteps": DIST_TIMESTEPS,
-            "threshold_percentile": THRESHOLD_PERCENTILE,
+            "threshold_percentile": self.spec["threshold_percentile"],
             "num_dev_files": self.reference["meta"]["num_dev_files"],
             "reference_created": self.reference["meta"]["created"],
         }
@@ -323,7 +332,7 @@ class Explainer:  # 서버를 켤 때 한 번 만들고, 요청마다 analyze_wa
         wave = normalize_peak(wave).astype(np.float32)
 
         # ----- 판정: 파일 전체 벡터 (evaluate.py와 같은 계산) -----
-        frames = frame_features(wave, self.extractor, self.xlsr)  # (T, 1024)
+        frames = frame_features(wave, self.extractor, self.xlsr, self.spec["layer"])  # (T, 1024): 이 모델이 배운 층
         file_x = standardize(pool(frames)[None], self.mean, self.std)  # (1, 1024)
         file_z = to_z(measure_errors(self.model, file_x, self.noises), self.calibration)[0]  # (3,)
         score = float(correct_length(file_z.mean(), quality["duration"], self.calibration))  # 길이 보정 (분석한 길이 기준)
@@ -391,8 +400,8 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:  # python src/explain.py
         build_reference()
 
-    else:  # python src/explain.py 음성파일경로
-        explainer = Explainer()
+    else:  # python src/explain.py 음성파일경로 [ko|en]  (언어를 안 적으면 WEB_MODELS의 첫 번째 모델)
+        explainer = Explainer(sys.argv[2] if len(sys.argv) > 2 else next(iter(WEB_MODELS)))
         result = explainer.analyze(sys.argv[1], {"ext": os.path.splitext(sys.argv[1])[1].lstrip(".")})
         d = result["distance"]
         print(f"판정: {'딥보이스 의심' if result['verdict'] == 'spoof' else '진짜 음성 범위'} (이상 점수 {result['score']:.3f}, 임계값 {result['threshold']:.3f})")

@@ -8,9 +8,10 @@
 #
 # 주소
 #   GET  /              : web/index.html
-#   GET  /api/info      : 모델 정보, 임계값, 업로드 제한
-#   POST /api/analyze   : 음성 파일 원본 바이트를 받아 판정과 설명을 돌려준다.
-#                         ?consent=yes&ext=mp3  (파일 이름은 받지 않는다. 웹은 파일 업로드만 한다)
+#   GET  /api/info      : 모델(언어)마다 정보·임계값, 업로드 제한
+#   POST /api/analyze   : 음성 파일 원본 바이트를 받아 고른 언어 모델로 판정과 설명을 돌려준다.
+#                         ?consent=yes&ext=mp3&model=ko  (파일 이름은 받지 않는다. 웹은 파일 업로드만 한다)
+#                         언어는 자동으로 알아내지 않고 사용자가 고른다. (config WEB_MODELS: ko = 한국어, en = 영어)
 #
 # 개인정보 보호
 #   1. 동의(consent=yes)가 없으면 음성을 처리하지 않는다.
@@ -58,7 +59,7 @@ SECURITY_HEADERS = {
     ),
 }
 
-explainer = None  # 서버를 켤 때 만든다.
+explainers = {}  # 서버를 켤 때 만든다. {"ko": 한국어 모델 Explainer, "en": 영어 모델 Explainer} (config WEB_MODELS)
 gpu_lock = threading.Lock()  # 한 번에 한 요청만 모델을 쓴다.
 
 
@@ -132,12 +133,12 @@ def decode_audio(data, ext):  # 음성 바이트 → 16kHz 모노 waveform, 원�
     return np.array(wave, dtype=np.float32), info, temp_used
 
 
-def analyze_bytes(data, ext):  # 별도 스레드에서 실행된다.
+def analyze_bytes(data, ext, model_key):  # 별도 스레드에서 실행된다. model_key: 사용자가 고른 언어 ("ko", "en")
 
     wave, source_info, temp_used = decode_audio(data, ext)
 
     with gpu_lock:
-        result = explainer.analyze_wave(wave, source_info)
+        result = explainers[model_key].analyze_wave(wave, source_info)
 
     del wave  # 참조를 끊어 메모리에서 빨리 해제되게 한다. (Python은 메모리를 0으로 덮어쓰는 것까지는 보장하지 않는다)
 
@@ -161,11 +162,14 @@ def analyze_bytes(data, ext):  # 별도 스레드에서 실행된다.
 @asynccontextmanager
 async def lifespan(app):
 
-    global explainer
     from explain import Explainer  # 모델·XLS-R·torch를 여기서 불러온다.
-    explainer = Explainer()  # 기준값이 없거나 맞지 않으면 여기서 멈춘다.
-    card = explainer.model_card()
-    print(f"모델: {card['run_name']} · {card['feature']} · {card['network']} · {card['checkpoint_step']} · 장치 {DEVICE}")
+    from preprocess import load_xlsr
+    extractor, xlsr = load_xlsr()  # XLS-R은 한 번만 불러와 모든 모델이 같이 쓴다. (모델마다 꺼내는 층만 다르다)
+    for key in WEB_MODELS:  # 기준값이 없거나 맞지 않으면 여기서 멈춘다.
+        explainers[key] = Explainer(key, extractor, xlsr)
+        card = explainers[key].model_card()
+        print(f"모델 [{card['label']}]: {card['run_name']} · {card['feature']} · {card['checkpoint_step']} · 판정선 {explainers[key].calibration['threshold']:.3f}")
+    print(f"장치 {DEVICE}")
     print("개인정보: 음성·결과 저장 안 함, 파일 이름 받지 않음, 접속 기록 없음")
     if SERVER_HOST not in ("127.0.0.1", "localhost"):
         print("주의: 외부에서 접속할 수 있게 열었습니다. HTTPS 없이 쓰면 음성이 암호화되지 않은 채 네트워크로 오갑니다.")
@@ -192,15 +196,17 @@ def index():
 
 
 @app.get("/api/info")
-def api_info():
-    return explainer.info()
+def api_info():  # 모델마다 정보 (화면의 언어 선택지). 업로드 제한은 모든 모델이 같다.
+    return {"models": [explainers[key].info() for key in WEB_MODELS], "max_audio_sec": MAX_AUDIO_SEC, "max_upload_mb": MAX_UPLOAD_MB}
 
 
 @app.post("/api/analyze")
-async def api_analyze(request: Request, consent: str = "", ext: str = ""):
+async def api_analyze(request: Request, consent: str = "", ext: str = "", model: str = ""):  # model: 사용자가 고른 언어 ("ko", "en")
 
     if consent != "yes":  # 동의가 없으면 음성을 읽지도 않는다.
         raise HTTPException(status_code=403, detail="개인정보 처리에 동의해야 분석할 수 있습니다.")
+    if model not in explainers:  # 언어를 안 골랐거나 없는 모델이면 음성을 읽지 않는다.
+        raise HTTPException(status_code=400, detail="음성의 언어(모델)를 골라 주세요.")
 
     ext = re.sub(r"[^a-z0-9]", "", ext.lower())[:5]
     if ext and ext not in ALLOWED_EXTS:
@@ -220,7 +226,7 @@ async def api_analyze(request: Request, consent: str = "", ext: str = ""):
         if len(body) == 0:
             raise HTTPException(status_code=400, detail="빈 파일입니다.")
 
-        result = await run_in_threadpool(analyze_bytes, bytes(body), ext)
+        result = await run_in_threadpool(analyze_bytes, bytes(body), ext, model)
         return JSONResponse(result)
 
     except HTTPException:

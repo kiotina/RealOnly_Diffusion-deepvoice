@@ -38,11 +38,12 @@ from train import RDM, forward_diffusion, standardize  # 모델, 노이즈 섞�
 # 1. 준비: 모델, 고정 노이즈
 # ===============================
 
-def load_rdm():  # best.pt → (모델, 표준화 평균, 표준편차)
+def load_rdm(checkpoint_dir=CHECKPOINT_DIR, layer=XLSR_LAYER):  # best.pt → (모델, 표준화 평균, 표준편차)
+    # 보통은 config의 모델 폴더·층. 웹은 모델을 두 개 불러서 폴더·층을 직접 넘긴다.
 
-    checkpoint = torch.load(os.path.join(CHECKPOINT_DIR, "best.pt"), weights_only=False)  # numpy 통계가 함께 있어서 weights_only=False
-    if checkpoint["layer"] != XLSR_LAYER:  # 다른 층으로 학습한 모델이면 벡터 뜻이 달라서 멈춘다.
-        raise ValueError(f"모델은 {checkpoint['layer']}층으로 학습했는데 config는 {XLSR_LAYER}층이다.")
+    checkpoint = torch.load(os.path.join(checkpoint_dir, "best.pt"), weights_only=False)  # numpy 통계가 함께 있어서 weights_only=False
+    if checkpoint["layer"] != layer:  # 다른 층으로 학습한 모델이면 벡터 뜻이 달라서 멈춘다.
+        raise ValueError(f"모델은 {checkpoint['layer']}층으로 학습했는데 지금 쓰려는 층은 {layer}층이다.")
     model = RDM().to(DEVICE)
     model.load_state_dict(checkpoint["model"])
     model.eval()  # Dropout을 끈다. (늘 같은 점수가 나오도록)

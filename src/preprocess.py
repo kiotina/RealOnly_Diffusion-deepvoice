@@ -266,7 +266,8 @@ def load_xlsr():  # 사전학습 XLS-R과 입력 정리 도구를 불러온다. 
     return extractor, model
 
 
-def frame_features(wave, extractor, model):  # load_audio를 거친 waveform → XLSR_LAYER층 프레임 특징 (프레임 수, 1024) torch
+def frame_features(wave, extractor, model, layer=XLSR_LAYER):  # load_audio를 거친 waveform → layer층 프레임 특징 (프레임 수, 1024) torch
+    # layer: 보통은 config의 XLSR_LAYER. 웹은 모델마다 층이 달라서(한국어 2층, 영어 22층) 직접 넘긴다.
 
     if extractor.do_normalize:  # XLS-R은 사전학습 때 파일마다 평균 0, 표준편차 1로 맞춘 소리를 봤다. 똑같이 맞춰 넣는다.
         wave = (wave - wave.mean()) / np.sqrt(wave.var() + 1e-7)
@@ -276,7 +277,7 @@ def frame_features(wave, extractor, model):  # load_audio를 거친 waveform →
         out = model(x, output_hidden_states=True)  # 모든 층의 출력을 받는다.
 
     # hidden_states: 0번 = Transformer에 들어가기 직전 값(CNN → 1024로 넓히기 → 위치 정보 더하기), 1~24번 = 각 Transformer 층의 출력
-    return out.hidden_states[XLSR_LAYER][0]  # (프레임 수, 1024): XLSR_LAYER층 출력. 20ms마다 벡터 하나
+    return out.hidden_states[layer][0]  # (프레임 수, 1024): layer층 출력. 20ms마다 벡터 하나
 
 
 def pool(frames):  # 프레임 특징 (프레임 수, 1024) torch → 벡터 하나 (1024,) numpy. 파일 전체에도, 웹 설명용 구간에도 같은 방법을 쓴다.

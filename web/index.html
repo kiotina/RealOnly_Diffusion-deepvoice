@@ -67,6 +67,13 @@
   .drop strong { font-size: 15px; }
   .drop span { font-size: 13px; color: var(--muted); }
   .locked .drop { opacity: .45; cursor: not-allowed; }
+  .lang-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }  /* 음성의 언어 고르기 (= 분석할 모델) */
+  .lang-pick .lang-title { font-size: 14px; font-weight: 600; margin-right: 4px; }
+  .lang-pick label { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: 6px 16px; font-size: 14px; cursor: pointer; transition: background .15s, border-color .15s; }
+  .lang-pick label:has(input:checked) { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .lang-pick label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .lang-pick input { position: absolute; opacity: 0; width: 0; height: 0; }  /* 동그라미는 숨기고 글자 버튼으로 보인다 */
+  .lang-hint { font-size: 13px; color: var(--muted); margin: 0; }
   .pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
   .pills li { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink2); background: var(--line2); border-radius: 999px; padding: 4px 10px; }
   .pills svg { width: 13px; height: 13px; color: var(--real); }
@@ -213,6 +220,11 @@
   <!-- 1. 음성 파일 올리기 -->
   <div class="section-head"><span class="step">1</span><h2>음성 파일 올리기</h2></div>
   <section class="card stack locked" id="input-card">
+    <div class="lang-pick" id="lang-pick" role="radiogroup" aria-label="음성의 언어">
+      <span class="lang-title">음성의 언어</span>
+      <!-- 선택지는 서버에서 모델 목록(/api/info)을 받은 뒤 만든다. -->
+    </div>
+    <p class="lang-hint">고른 언어의 진짜 음성만 배운 모델로 분석합니다. 언어를 자동으로 알아내지 않으니 음성에 맞게 골라 주세요. 다른 언어의 진짜 음성은 낯설어서 딥보이스로 나오기 쉽습니다.</p>
     <div id="drop" class="drop" tabindex="0" role="button" aria-disabled="true">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
       <strong>음성 파일을 끌어다 놓거나 클릭해서 선택</strong>
@@ -425,7 +437,13 @@ async function checkServer() {
     state.info = info;
     state.maxSec = info.max_audio_sec;
     state.maxMb = info.max_upload_mb;
-    chip.textContent = `XLS-R + 디퓨전 · ${info.model.run_name}`;
+    info.models.forEach((m, i) => {  // 모델마다 언어 버튼 하나. 첫 번째가 처음 골라져 있다.
+      const label = document.createElement("label");
+      label.innerHTML = `<input type="radio" name="lang" value="${esc(m.model.key)}"${i === 0 ? " checked" : ""}>${esc(m.model.label)}`;
+      label.title = `${m.model.run_name} · ${m.model.feature}`;
+      $("lang-pick").appendChild(label);
+    });
+    chip.textContent = `XLS-R + 디퓨전 · ${info.models.map((m) => m.model.label).join(" / ")} 모델`;
     chip.className = "chip ok";
     $("drop-hint").textContent = `wav · flac · mp3 · m4a · ogg · webm · 최대 ${info.max_upload_mb}MB · 앞 ${info.max_audio_sec}초 분석`;
   } catch {
@@ -501,7 +519,9 @@ async function analyze(blob, fileName) {
   if (DEMO) { showResult(makeDemo(), blob, fileName); setStatus("예시 모드라서 올린 파일 대신 예시 결과를 보여 줍니다."); return; }
   if (blob.size > state.maxMb * 1024 * 1024) { setStatus(`파일이 너무 큽니다. ${state.maxMb}MB 이하로 올려 주세요.`, "error"); return; }
 
-  const query = new URLSearchParams({ consent: "yes", ext: extOf(fileName) });  // 파일 이름은 보내지 않는다.
+  const picked = document.querySelector('input[name="lang"]:checked');  // 사용자가 고른 언어 = 분석할 모델
+  if (!picked) { setStatus("음성의 언어를 먼저 골라 주세요.", "error"); return; }
+  const query = new URLSearchParams({ consent: "yes", ext: extOf(fileName), model: picked.value });  // 파일 이름은 보내지 않는다.
   drop.style.pointerEvents = "none";
   setStatus("분석 중입니다. 음성은 서버 메모리에서만 처리됩니다.", "busy");
   const t0 = performance.now();
@@ -510,7 +530,7 @@ async function analyze(blob, fileName) {
     const data = await res.json().catch(() => null);
     if (!res.ok) throw new Error(data && typeof data.detail === "string" ? data.detail : `서버 오류 (${res.status})`);
     showResult(data, blob, fileName);
-    setStatus(`분석 완료 · ${((performance.now() - t0) / 1000).toFixed(1)}초`);
+    setStatus(`분석 완료 · ${data.model.label} 모델 · ${((performance.now() - t0) / 1000).toFixed(1)}초`);
   } catch (error) {
     setStatus(error.message === "Failed to fetch" ? "분석 서버에 연결할 수 없습니다. python src/server.py 가 켜져 있는지 확인하세요." : error.message, "error");
   } finally {
@@ -1016,7 +1036,7 @@ async function buildReport() {
     <dt>보고서 작성</dt><dd>${esc(nowText())}</dd>
     <dt>파일 지문</dt><dd style="grid-column: span 3">${esc(fingerprint)}</dd>
     <dt>분석 길이</dt><dd>${fmt(r.duration, 2)}초${r.original_duration > r.duration + 0.01 ? ` (원래 ${fmt(r.original_duration, 1)}초, 앞뒤 무음 제외)` : ""}</dd>
-    <dt>모델</dt><dd>${esc(m.run_name)} · ${esc(m.checkpoint_step)}</dd>
+    <dt>모델</dt><dd>${esc(m.label)} 모델 · ${esc(m.run_name)} · ${esc(m.checkpoint_step)}</dd>
   </dl>
 
   <section>
@@ -1201,7 +1221,7 @@ function makeDemo() {
     frames: { frame_sec: fs, offset_sec: 0, num_frames: N, z_t: zt, covered: new Array(N).fill(1) },
     display: { frame_sec: fs, mel_hz: melHz, mel_db: mel },
     reference: { num_dev_files: 5168, num_fake_files: 3000, eval_data: "2019_eval", hist: { edges, real: histOf(realS), fake: histOf(fakeS) }, scatter: { real, fake, ellipse } },
-    model: { run_name: "rdm_xlsr_l22_en_libri", feature_type: "xlsr", feature: "XLS-R 300M 22층 특징의 파일 평균 벡터(1024차원)", network: "MLP 디퓨전(DDPM, 잔차 블록 3개)",
+    model: { key: "en", label: "영어", run_name: "rdm_xlsr_l22_en_libri", feature_type: "xlsr", feature: "XLS-R 300M 22층 특징의 파일 평균 벡터(1024차원)", network: "MLP 디퓨전(DDPM, 잔차 블록 3개)",
       checkpoint_step: "step 37000", train_data: "2019_train + libri_train (방 환경·배속 증강)", dev_data: "2019_dev + libri_dev", eval_data: "2019_eval",
       score_timesteps: [50, 100, 200], dist_timesteps: [50, 200], threshold_percentile: 90, num_dev_files: 5168 },
     quality: { duration: dur, peak: 0.71, clip_ratio: 0, silence_ratio: 0.21, sample_rate: 44100, channels: 1, format: "mp3" },
